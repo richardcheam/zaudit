@@ -1,0 +1,84 @@
+"""Minimal CLI for auditing cached `.npz` embedding or rollout dumps."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Sequence
+from pathlib import Path
+
+import numpy as np
+
+from .audit import AuditReport
+from .geometry import audit_embeddings
+from .rollout import audit_rollout
+from .viz import plot_audit
+
+
+def _audit_npz(path: Path, n_boot: int = 200, seed: int = 0) -> AuditReport:
+    with np.load(path, allow_pickle=False) as data:
+        keys = set(data.files)
+        if "Z" in keys and data["Z"].ndim == 3:
+            kw = {
+                k: data[k]
+                for k in (
+                    "H",
+                    "A",
+                    "Z_pred_1step",
+                    "Z_pred_action_swap",
+                    "surprise_scores",
+                    "regime_labels",
+                    "calib_episodes",
+                )
+                if k in keys
+            }
+            return audit_rollout(
+                data["Z"],
+                data["Z_pred"] if "Z_pred" in keys else None,
+                n_boot=n_boot,
+                seed=seed,
+                **kw,
+            )
+        if "H" in keys and data["H"].ndim == 2:
+            return audit_embeddings(data["H"], data["Z"] if "Z" in keys else None, seed=seed)
+        if "Z" in keys and data["Z"].ndim == 2:
+            return audit_embeddings(data["Z"], seed=seed)
+        raise ValueError(
+            f"{path} must contain 3D 'Z' [E,T,d] or 2D 'H'/'Z' [N,d]; found {sorted(keys)}"
+        )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="zaudit", description="Audit cached .npz embeddings or rollouts."
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("audit", help="Audit a cached .npz dump.")
+    p.add_argument("path", type=Path, help="Path to primary .npz file.")
+    p.add_argument(
+        "--compare", type=Path, default=None, help="Optional second .npz to overlay in plots."
+    )
+    p.add_argument("--json", type=Path, default=None, help="Optional output JSON report path.")
+    p.add_argument(
+        "--plot", type=Path, default=None, help="Optional output PNG path (requires zaudit[viz])."
+    )
+    p.add_argument("--n-boot", type=int, default=200, help="Bootstrap draws for rollout drift CIs.")
+    p.add_argument("--seed", type=int, default=0, help="Deterministic RNG seed.")
+    args = parser.parse_args(argv)
+
+    report = _audit_npz(args.path, n_boot=args.n_boot, seed=args.seed)
+    print(report.to_markdown())
+    if args.json is not None:
+        report.to_json(args.json)
+    if args.plot is not None:
+        comp = (
+            _audit_npz(args.compare, n_boot=args.n_boot, seed=args.seed) if args.compare else None
+        )
+        labels = (
+            (args.path.stem, args.compare.stem) if args.compare else (args.path.stem, "Compare")
+        )
+        plot_audit(report, compare=comp, labels=labels, save_path=args.plot)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

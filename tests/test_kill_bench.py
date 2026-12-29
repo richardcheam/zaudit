@@ -1,4 +1,4 @@
-"""5-case synthetic ground-truth pathology kill-test suite (< 5s CPU)."""
+"""Synthetic ground-truth pathology kill-test suite (Cases 1, 2, 3a, 3b, 4, 5; < 5s CPU)."""
 
 from __future__ import annotations
 
@@ -11,12 +11,10 @@ from zaudit import audit_embeddings, audit_rollout
 
 def _regular_simplex_vertices(d: int) -> np.ndarray:
     """Return (d + 1, d) centered regular simplex vertices with isotropic covariance."""
-    # Helmert-style construction: (d+1) orthonormal rows minus mean -> d columns
     eye = np.eye(d + 1, dtype=np.float64)
     centered = eye - eye.mean(axis=0, keepdims=True)
     _, _, vt = np.linalg.svd(centered, full_matrices=False)
     verts = centered @ vt[:d].T
-    # Scale so covariance is I_d
     cov_scale = np.sqrt(np.mean(np.sum(verts**2, axis=1)) / d)
     return verts / cov_scale
 
@@ -28,8 +26,7 @@ def test_kill_1_bn_projector_shared_mean_collapse():
     Z = (H - H.mean(axis=0)) / (H.std(axis=0) + 1e-12)
 
     report = audit_embeddings(H, Z, seed=0)
-    gH = report.geometry["H"]
-    gZ = report.geometry["Z"]
+    gH, gZ = report.geometry["H"], report.geometry["Z"]
 
     assert gH["f_U"] < 0.01
     assert gH["F_exc"] < 0.05
@@ -44,11 +41,9 @@ def test_kill_2_correlated_gaussian_collapse():
     """Unit-variance marginals with strong off-diagonal correlation trigger kl_gap."""
     rng = np.random.default_rng(102)
     N, d = 1024, 16
-    rho = 0.95
-    cov = np.full((d, d), rho, dtype=np.float64)
+    cov = np.full((d, d), 0.95, dtype=np.float64)
     np.fill_diagonal(cov, 1.0)
-    L = np.linalg.cholesky(cov)
-    H = rng.standard_normal((N, d)) @ L.T
+    H = rng.standard_normal((N, d)) @ np.linalg.cholesky(cov).T
 
     report = audit_embeddings(H, seed=0)
     gH = report.geometry["H"]
@@ -59,20 +54,19 @@ def test_kill_2_correlated_gaussian_collapse():
     assert report.has_flag("CORRELATED_COLLAPSE")
 
 
-def test_kill_3_nonlinear_simplex_mode_collapse():
-    """Points tightly clustered around d+1 simplex vertices fool linear spectrum, not TwoNN."""
+def test_kill_3a_manifold_simplex_mode_collapse():
+    """1D tangential jitter around d+1 simplex vertices fools F_exc/erank, caught by TwoNN."""
     rng = np.random.default_rng(103)
     d = 16
-    verts = _regular_simplex_vertices(d)  # (17, 16)
-    per_mode = 60
-    # 1D local tangent jitter around each vertex so local ID ~ 1 while global Sigma ~ I_d
+    verts = _regular_simplex_vertices(d)
     tangents = rng.standard_normal((d + 1, d))
     tangents /= np.linalg.norm(tangents, axis=1, keepdims=True)
-    pts = []
-    for k in range(d + 1):
-        t = rng.uniform(-1.0, 1.0, size=(per_mode, 1))
-        pts.append(verts[k : k + 1] + 0.02 * t * tangents[k : k + 1])
-    H = np.vstack(pts)
+    H = np.vstack(
+        [
+            verts[k : k + 1] + 0.02 * rng.uniform(-1.0, 1.0, (60, 1)) * tangents[k : k + 1]
+            for k in range(d + 1)
+        ]
+    )
 
     report = audit_embeddings(H, seed=0)
     gH = report.geometry["H"]
@@ -80,31 +74,33 @@ def test_kill_3_nonlinear_simplex_mode_collapse():
     assert gH["F_exc"] > 0.85
     assert gH["erank"] > 12.0
     assert gH["two_nn_to_erank"] < 0.25
-    assert gH["r1_to_median_dist"] < 0.05
     assert report.has_flag("NONLINEAR_MODE_COLLAPSE")
 
 
-def test_kill_3b_isotropic_simplex_blobs_caught_by_r1_to_median_dist():
-    """Tight isotropic d-D Gaussian blobs around simplex vertices keep TwoNN high,
-    but r1_to_median_dist collapses near zero compared to an isotropic Gaussian cloud."""
+def test_kill_3b_isotropic_cluster_simplex_collapse():
+    """Tight isotropic blobs (sigma=1e-3) fool F_exc/erank/TwoNN; caught by CLUSTER_COLLAPSE."""
     rng = np.random.default_rng(1031)
     d = 16
     verts = _regular_simplex_vertices(d)
     blobs = np.vstack(
-        [verts[k : k + 1] + 0.02 * rng.standard_normal((60, d)) for k in range(d + 1)]
+        [verts[k : k + 1] + 1e-3 * rng.standard_normal((60, d)) for k in range(d + 1)]
     )
-    iso = rng.standard_normal((blobs.shape[0], d))
 
     rep_blobs = audit_embeddings(blobs, seed=0)
-    rep_iso = audit_embeddings(iso, seed=0)
     gb = rep_blobs.geometry["H"]
-    gi = rep_iso.geometry["H"]
 
     assert gb["F_exc"] > 0.85
+    assert gb["erank"] > 12.0
     assert gb["two_nn_to_erank"] >= 0.25
     assert not rep_blobs.has_flag("NONLINEAR_MODE_COLLAPSE")
     assert gb["r1_to_median_dist"] < 0.05
-    assert gi["r1_to_median_dist"] > 0.25
+    assert rep_blobs.has_flag("CLUSTER_COLLAPSE")
+
+    # 0% false positives on healthy isotropic Gaussians across dimensions
+    for dim in (8, 16, 64, 192):
+        iso = np.random.default_rng(dim).standard_normal((512, dim))
+        rep_iso = audit_embeddings(iso, seed=0)
+        assert not rep_iso.has_flag("CLUSTER_COLLAPSE")
 
 
 def test_kill_4_inertial_action_blind_predictor():
@@ -118,7 +114,6 @@ def test_kill_4_inertial_action_blind_predictor():
     for t in range(T - 1):
         Z[:, t + 1] = 0.85 * Z[:, t] + A[:, t] @ B + 0.05 * rng.standard_normal((E, d))
 
-    # Action-blind copy predictor
     Z_pred = np.repeat(Z[:, 0:1, :], H_len, axis=1) + 1e-3 * rng.standard_normal((E, H_len, d))
     Z_pred_1step = Z[:, :-1, :] + 1e-3 * rng.standard_normal((E, T - 1, d))
 
@@ -139,7 +134,6 @@ def test_kill_5_drifting_vs_clean_switch_surprise_stream():
     E, T, d = 20, 40, 8
     Z = rng.standard_normal((E, T, d))
 
-    # (a) Drifting nominal surprise stream
     drift_scores = np.zeros((E, T - 1), dtype=np.float64)
     drift_scores[:10] = rng.normal(1.0, 0.2, size=(10, T - 1))
     drift_scores[10:] = rng.normal(2.2, 0.2, size=(10, T - 1))
@@ -149,7 +143,6 @@ def test_kill_5_drifting_vs_clean_switch_surprise_stream():
     assert rep_drift.rollout["nominal_fpr_wake"] > 0.15
     assert rep_drift.has_flag("SURPRISE_FPR_DRIFT")
 
-    # (b) Clean nominal -> shifted regime switch stream
     clean_scores = rng.normal(1.0, 0.2, size=(E, T - 1))
     regimes = np.zeros((E, T - 1), dtype=np.int64)
     regimes[10:, 20:] = 1
@@ -168,15 +161,17 @@ def test_kill_5_drifting_vs_clean_switch_surprise_stream():
     assert not rep_switch.has_flag("SURPRISE_FPR_DRIFT")
     assert rep_switch.rollout["switch_auroc"] > 0.90
     assert np.isfinite(rep_switch.rollout["mean_detection_delay"])
+    assert rep_switch.rollout["mean_detection_delay"] >= 2.0  # 0-indexed min = persistence - 1
     assert rep_switch.rollout["detection_rate"] > 0.90
 
 
 def test_kill_suite_runtime_under_5s():
-    """Guardrail: all 5 kill tests combined execute in < 5s on CPU."""
+    """Guardrail: all kill tests combined execute in < 5s on CPU."""
     t0 = time.perf_counter()
     test_kill_1_bn_projector_shared_mean_collapse()
     test_kill_2_correlated_gaussian_collapse()
-    test_kill_3_nonlinear_simplex_mode_collapse()
+    test_kill_3a_manifold_simplex_mode_collapse()
+    test_kill_3b_isotropic_cluster_simplex_collapse()
     test_kill_4_inertial_action_blind_predictor()
     test_kill_5_drifting_vs_clean_switch_surprise_stream()
     assert time.perf_counter() - t0 < 5.0

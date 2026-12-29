@@ -37,6 +37,9 @@ viz = [
     "matplotlib>=3.8",
 ]
 
+[project.scripts]
+zaudit = "zaudit.__main__:main"
+
 [project.urls]
 Homepage = "https://github.com/richardcheam/zaudit"
 Repository = "https://github.com/richardcheam/zaudit"

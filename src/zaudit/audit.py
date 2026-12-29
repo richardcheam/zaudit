@@ -33,11 +33,9 @@ def _to_builtin(obj: Any) -> Any:
         return bool(obj)
     if isinstance(obj, np.integer):
         return int(obj)
-    if isinstance(obj, np.floating):
+    if isinstance(obj, (float, np.floating)):
         val = float(obj)
         return None if not math.isfinite(val) else val
-    if isinstance(obj, float):
-        return None if not math.isfinite(obj) else obj
     return obj
 
 
@@ -46,9 +44,7 @@ def _fmt(val: Any) -> str:
         return "NaN"
     if isinstance(val, bool):
         return "true" if val else "false"
-    if isinstance(val, float):
-        return f"{val:.4g}"
-    return str(val)
+    return f"{val:.4g}" if isinstance(val, float) else str(val)
 
 
 @dataclass
@@ -86,43 +82,25 @@ class AuditReport:
         return payload
 
     def to_markdown(self) -> str:
-        lines: list[str] = ["# zaudit Report", ""]
-        if self.flags:
-            lines.append("## Flags")
-            for f in self.flags:
-                lines.append(f"- **[{f.severity.upper()}] `{f.code}`**: {f.message}")
-            lines.append("")
-        else:
-            lines.append("## Flags\n- None triggered.\n")
-
+        lines = ["# zaudit Report", "", "## Flags"]
+        lines.extend(
+            [f"- **[{f.severity.upper()}] `{f.code}`**: {f.message}" for f in self.flags]
+            or ["- None triggered."]
+        )
         if self.geometry:
-            lines.append("## Geometry")
-            for space, metrics in self.geometry.items():
-                if isinstance(metrics, dict):
-                    lines.append(f"### Space `{space}`")
-                    lines.append("| Metric | Value |")
-                    lines.append("| --- | --- |")
-                    for k, v in metrics.items():
-                        lines.append(f"| `{k}` | {_fmt(v)} |")
-                    lines.append("")
+            lines.extend(["", "## Geometry"])
+            for sp, m in self.geometry.items():
+                if isinstance(m, dict):
+                    lines.extend([f"### Space `{sp}`", "| Metric | Value |", "| --- | --- |"])
+                    lines.extend([f"| `{k}` | {_fmt(v)} |" for k, v in m.items()])
                 else:
-                    lines.append(f"- **`{space}`**: {_fmt(metrics)}")
-            lines.append("")
-
+                    lines.append(f"- **`{sp}`**: {_fmt(m)}")
         if self.rollout:
-            lines.append("## Rollout")
-            lines.append("| Metric | Value |")
-            lines.append("| --- | --- |")
+            lines.extend(["", "## Rollout", "| Metric | Value |", "| --- | --- |"])
             for k, v in self.rollout.items():
-                if isinstance(v, (list, np.ndarray)):
-                    continue
-                lines.append(f"| `{k}` | {_fmt(v)} |")
-            lines.append("")
-
+                if not isinstance(v, (list, np.ndarray)):
+                    lines.append(f"| `{k}` | {_fmt(v)} |")
         if self.caveats:
-            lines.append("## Caveats & Blind Spots")
-            for c in self.caveats:
-                lines.append(f"- {c}")
-            lines.append("")
-
+            lines.extend(["", "## Caveats & Blind Spots"])
+            lines.extend([f"- {c}" for c in self.caveats])
         return "\n".join(lines).rstrip() + "\n"
