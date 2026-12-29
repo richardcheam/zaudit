@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from scipy import stats
@@ -48,12 +48,16 @@ def _switch_calibration(
     tau_wake: float,
     tau_switch: float,
     persistence: int,
-) -> tuple[dict[str, Any], list[Flag], dict[str, np.ndarray]]:
+    surprise_scale: Literal["std", "mad"] = "std",
+) -> tuple[dict[str, Any], list[Flag], list[str], dict[str, np.ndarray]]:
     """Standardize surprise on calibration nominal steps and score switch detection.
 
     `mean_detection_delay` is 0-indexed elapsed steps from each `0 -> 1` transition onset
     until `persistence` consecutive steps satisfy `s_t >= tau_switch` (min = `persistence - 1`).
     """
+    if surprise_scale not in ("std", "mad"):
+        raise ValueError(f"surprise_scale must be 'std' or 'mad', got {surprise_scale!r}")
+
     E, T_s = scores.shape
     if regime_labels is not None:
         reg_arr = to_float64(regime_labels, "regime_labels", ndim=2)
@@ -74,24 +78,63 @@ def _switch_calibration(
     if cal_nom.size == 0:
         cal_nom = scores[cal].ravel()
     mu_nom, sigma_nom = float(np.mean(cal_nom)), float(np.std(cal_nom))
-    s_eval, r_eval = (scores[ev] - mu_nom) / (sigma_nom + EPS), regimes[ev]
+    median_nom = float(np.median(cal_nom))
+    mad_sigma = float(1.4826022185 * np.median(np.abs(cal_nom - median_nom)))
+    tail_ratio = float(sigma_nom / (mad_sigma + EPS)) if mad_sigma > EPS else float("nan")
+
+    caveats: list[str] = []
+    if surprise_scale == "std":
+        center, scale, scale_used = mu_nom, sigma_nom, "std"
+    elif mad_sigma > EPS:
+        center, scale, scale_used = median_nom, mad_sigma, "mad"
+    else:
+        p25, p75 = np.percentile(cal_nom, [25.0, 75.0])
+        iqr_sigma = float((p75 - p25) / 1.3489795)
+        if iqr_sigma > EPS:
+            center, scale, scale_used = median_nom, iqr_sigma, "iqr_fallback"
+            caveats.append(
+                "Zero MAD on calibration nominal surprise; fell back to IQR scaling (iqr_fallback)."
+            )
+        else:
+            center, scale, scale_used = mu_nom, sigma_nom, "std_fallback"
+            caveats.append(
+                "Zero MAD and IQR on calibration nominal surprise; fell back to std scaling "
+                "(std_fallback)."
+            )
+
+    s_eval, r_eval = (scores[ev] - center) / (scale + EPS), regimes[ev]
     nom_vals, shift_vals = s_eval[r_eval == 0], s_eval[r_eval == 1]
     fpr = float(np.mean(nom_vals >= tau_wake)) if nom_vals.size > 0 else float("nan")
 
-    flags = (
-        [
+    flags: list[Flag] = []
+    if np.isfinite(fpr) and fpr > 0.15:
+        flags.append(
             Flag(
                 "SURPRISE_FPR_DRIFT",
                 "warning",
                 f"nominal_fpr_wake={fpr:.3f} > 0.15 at tau_wake={tau_wake}.",
             )
-        ]
-        if np.isfinite(fpr) and fpr > 0.15
-        else []
-    )
+        )
+    if surprise_scale == "std" and mad_sigma > EPS and (sigma_nom / mad_sigma) > 2.5:
+        flags.append(
+            Flag(
+                "HEAVY_TAILED_SURPRISE_BASELINE",
+                "warning",
+                f"sigma_nom/mad_sigma={sigma_nom / mad_sigma:.2f} > 2.5; "
+                "consider surprise_scale='mad'.",
+            )
+        )
+
     out: dict[str, Any] = {
         "mu_nom": mu_nom,
         "sigma_nom": sigma_nom,
+        "median_nom": median_nom,
+        "mad_sigma": mad_sigma,
+        "tail_inflation_ratio": tail_ratio,
+        "surprise_scale_requested": surprise_scale,
+        "surprise_scale_used": scale_used,
+        "surprise_center": center,
+        "surprise_scale_value": scale,
         "nominal_fpr_wake": fpr,
         "tau_wake": float(tau_wake),
         "tau_switch": float(tau_switch),
@@ -124,7 +167,7 @@ def _switch_calibration(
         "surprise_shifted": shift_vals[: min(shift_vals.size, 2048)],
         "s_t_example": s_eval[ex_idx],
     }
-    return out, flags, curves
+    return out, flags, caveats, curves
 
 
 def audit_rollout(
@@ -141,6 +184,7 @@ def audit_rollout(
     tau_wake: float = 2.0,
     tau_switch: float = 4.0,
     persistence: int = 3,
+    surprise_scale: Literal["std", "mad"] = "std",
     n_boot: int = 1000,
     seed: int = 0,
 ) -> AuditReport:
@@ -149,6 +193,8 @@ def audit_rollout(
     `mean_detection_delay` is 0-indexed from each `0 -> 1` regime onset until `persistence`
     consecutive steps satisfy `s_t >= tau_switch` (minimum delay = `persistence - 1`).
     """
+    if surprise_scale not in ("std", "mad"):
+        raise ValueError(f"surprise_scale must be 'std' or 'mad', got {surprise_scale!r}")
     Z_arr = to_float64(Z, "Z", ndim=3)
     E, T, d_Z = Z_arr.shape
     if T < 2:
@@ -304,11 +350,18 @@ def audit_rollout(
         scores = np.linalg.norm(Z_arr[:, 1 : 1 + zp1.shape[1], :] - zp1, axis=-1)
 
     if scores is not None:
-        sw_m, sw_f, sw_c = _switch_calibration(
-            scores, regime_labels, calib_episodes, tau_wake, tau_switch, persistence
+        sw_m, sw_f, sw_cav, sw_c = _switch_calibration(
+            scores,
+            regime_labels,
+            calib_episodes,
+            tau_wake,
+            tau_switch,
+            persistence,
+            surprise_scale=surprise_scale,
         )
         report.rollout.update(sw_m)
         report.flags.extend(sw_f)
+        report.caveats.extend(sw_cav)
         report.curves.update(sw_c)
 
     return report

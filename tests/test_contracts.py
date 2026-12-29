@@ -165,9 +165,54 @@ def test_determinism_and_cli_smoke(tmp_path, capsys):
     roll_npz = tmp_path / "roll.npz"
     np.savez(roll_npz, Z=Z, Z_pred=Z_pred, A=A)
     roll_json = tmp_path / "roll.json"
-    assert cli_main(["audit", str(roll_npz), "--json", str(roll_json), "--n-boot", "20"]) == 0
+    assert (
+        cli_main(
+            [
+                "audit",
+                str(roll_npz),
+                "--json",
+                str(roll_json),
+                "--n-boot",
+                "20",
+                "--surprise-scale",
+                "mad",
+            ]
+        )
+        == 0
+    )
     parsed = json.loads(roll_json.read_text(encoding="utf-8"))
     assert "drift_mean" in parsed["rollout"]
+    assert parsed["rollout"]["surprise_scale_requested"] == "mad"
+    assert parsed["rollout"]["surprise_scale_used"] == "mad"
+
+
+def test_zero_mad_fallbacks_and_invalid_surprise_scale():
+    """Zero-MAD triggers iqr/std fallback cleanly; invalid surprise_scale raises ValueError."""
+    rng = np.random.default_rng(204)
+    E, T, d = 10, 20, 6
+    Z = rng.standard_normal((E, T, d))
+
+    # Case A: >50% zeros so MAD == 0, but upper quartile > 0 so IQR > 0 -> iqr_fallback
+    scores_iqr = np.zeros((E, T - 1), dtype=np.float64)
+    scores_iqr[:, -6:] = 2.0  # 6/19 (~31.6%) non-zero -> median=0, MAD=0, p75=2.0
+    rep_iqr = audit_rollout(Z, surprise_scores=scores_iqr, surprise_scale="mad", n_boot=0, seed=0)
+    assert rep_iqr.rollout["surprise_scale_used"] == "iqr_fallback"
+    assert math.isnan(rep_iqr.rollout["tail_inflation_ratio"])
+    assert np.all(np.isfinite(rep_iqr.curves["s_t_example"]))
+    assert any("iqr_fallback" in c for c in rep_iqr.caveats)
+
+    # Case B: strictly constant stream -> MAD == 0 and IQR == 0 -> std_fallback (finite s_t)
+    scores_const = np.full((E, T - 1), 1.5, dtype=np.float64)
+    rep_const = audit_rollout(
+        Z, surprise_scores=scores_const, surprise_scale="mad", n_boot=0, seed=0
+    )
+    assert rep_const.rollout["surprise_scale_used"] == "std_fallback"
+    assert np.all(np.isfinite(rep_const.curves["s_t_example"]))
+    assert any("std_fallback" in c for c in rep_const.caveats)
+
+    # Case C: invalid surprise_scale raises ValueError
+    with pytest.raises(ValueError, match="surprise_scale"):
+        audit_rollout(Z, surprise_scores=scores_const, surprise_scale="bad", n_boot=0)  # type: ignore[arg-type]
 
 
 def test_validation_errors():

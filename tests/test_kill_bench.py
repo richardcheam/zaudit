@@ -165,6 +165,56 @@ def test_kill_5_drifting_vs_clean_switch_surprise_stream():
     assert rep_switch.rollout["detection_rate"] > 0.90
 
 
+def test_kill_5c_heavy_tailed_nominal_spike_blinding():
+    """Transient nominal spikes blind std calibration; surprise_scale='mad' recovers detection."""
+    rng = np.random.default_rng(1053)
+    E, T, d = 24, 50, 8
+    Z = rng.standard_normal((E, T, d))
+    scores = rng.normal(0.4, 0.15, size=(E, T - 1))
+    # Inject 5% transient contact spikes across nominal steps
+    spike_mask = rng.random((E, T - 1)) < 0.05
+    scores[spike_mask] = 20.0
+
+    # Sustained regime shift on held-out episodes (12..23) for the final 15 steps
+    regimes = np.zeros((E, T - 1), dtype=np.int64)
+    shift_start = (T - 1) - 15
+    regimes[12:, shift_start:] = 1
+    scores[12:, shift_start:] = rng.normal(2.5, 0.2, size=(12, 15))
+
+    rep_std = audit_rollout(
+        Z,
+        surprise_scores=scores,
+        regime_labels=regimes,
+        calib_episodes=np.arange(12),
+        tau_wake=2.0,
+        tau_switch=4.0,
+        persistence=3,
+        surprise_scale="std",
+        n_boot=0,
+        seed=0,
+    )
+    assert rep_std.has_flag("HEAVY_TAILED_SURPRISE_BASELINE")
+    assert rep_std.rollout["tail_inflation_ratio"] > 2.5
+    assert rep_std.rollout["detection_rate"] < 0.2
+
+    rep_mad = audit_rollout(
+        Z,
+        surprise_scores=scores,
+        regime_labels=regimes,
+        calib_episodes=np.arange(12),
+        tau_wake=2.0,
+        tau_switch=4.0,
+        persistence=3,
+        surprise_scale="mad",
+        n_boot=0,
+        seed=0,
+    )
+    assert rep_mad.rollout["surprise_scale_used"] == "mad"
+    assert rep_mad.rollout["detection_rate"] >= 0.9
+    assert np.isfinite(rep_mad.rollout["mean_detection_delay"])
+    assert rep_mad.rollout["nominal_fpr_wake"] < 0.15
+
+
 def test_kill_suite_runtime_under_5s():
     """Guardrail: all kill tests combined execute in < 5s on CPU."""
     t0 = time.perf_counter()
@@ -174,4 +224,5 @@ def test_kill_suite_runtime_under_5s():
     test_kill_3b_isotropic_cluster_simplex_collapse()
     test_kill_4_inertial_action_blind_predictor()
     test_kill_5_drifting_vs_clean_switch_surprise_stream()
+    test_kill_5c_heavy_tailed_nominal_spike_blinding()
     assert time.perf_counter() - t0 < 5.0

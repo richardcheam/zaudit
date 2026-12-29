@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "zaudit"
-version = "0.1.0"
+version = "0.1.1"
 description = "CPU-first, simulator-free diagnostics for self-supervised representations and latent world models."
 readme = "README.md"
 license = { file = "LICENSE" }

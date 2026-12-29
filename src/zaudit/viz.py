@@ -162,7 +162,14 @@ def plot_audit(
             ax_surp.set(xlabel="Timestep t", ylabel="Standardized surprise s_t")
         r_disc = report.rollout.get("r_disc_exceedance", float("nan"))
         fpr = report.rollout.get("nominal_fpr_wake", float("nan"))
-        sub4 = f"r_disc_exc={r_disc:.2f}  FPR={fpr:.2f}"
+        s_badges: list[str] = []
+        s_used = report.rollout.get("surprise_scale_used")
+        if s_used and s_used != "std":
+            s_badges.append(f"scale={s_used}")
+        if report.has_flag("HEAVY_TAILED_SURPRISE_BASELINE"):
+            s_badges.append("heavy-tail")
+        tag = f"  [{' | '.join(s_badges)}]" if s_badges else ""
+        sub4 = f"r_disc_exc={r_disc:.2f}  FPR={fpr:.2f}{tag}"
         ax_surp.set_title(f"Surprise Calibration\n{sub4}", fontsize=9, pad=8)
         ax_surp.grid(alpha=0.25)
         ax_surp.legend(fontsize=8, framealpha=0.85, loc="best")

@@ -14,7 +14,9 @@ from .rollout import audit_rollout
 from .viz import plot_audit
 
 
-def _audit_npz(path: Path, n_boot: int = 200, seed: int = 0) -> AuditReport:
+def _audit_npz(
+    path: Path, n_boot: int = 200, seed: int = 0, surprise_scale: str = "std"
+) -> AuditReport:
     with np.load(path, allow_pickle=False) as data:
         keys = set(data.files)
         if "Z" in keys and data["Z"].ndim == 3:
@@ -34,6 +36,7 @@ def _audit_npz(path: Path, n_boot: int = 200, seed: int = 0) -> AuditReport:
             return audit_rollout(
                 data["Z"],
                 data["Z_pred"] if "Z_pred" in keys else None,
+                surprise_scale=surprise_scale,  # type: ignore[arg-type]
                 n_boot=n_boot,
                 seed=seed,
                 **kw,
@@ -62,16 +65,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--plot", type=Path, default=None, help="Optional output PNG path (requires zaudit[viz])."
     )
     p.add_argument("--n-boot", type=int, default=200, help="Bootstrap draws for rollout drift CIs.")
+    p.add_argument(
+        "--surprise-scale",
+        choices=("std", "mad"),
+        default="std",
+        help="Surprise calibration scale ('std' or robust 'mad').",
+    )
     p.add_argument("--seed", type=int, default=0, help="Deterministic RNG seed.")
     args = parser.parse_args(argv)
 
-    report = _audit_npz(args.path, n_boot=args.n_boot, seed=args.seed)
+    report = _audit_npz(
+        args.path, n_boot=args.n_boot, seed=args.seed, surprise_scale=args.surprise_scale
+    )
     print(report.to_markdown())
     if args.json is not None:
         report.to_json(args.json)
     if args.plot is not None:
         comp = (
-            _audit_npz(args.compare, n_boot=args.n_boot, seed=args.seed) if args.compare else None
+            _audit_npz(
+                args.compare,
+                n_boot=args.n_boot,
+                seed=args.seed,
+                surprise_scale=args.surprise_scale,
+            )
+            if args.compare
+            else None
         )
         labels = (
             (args.path.stem, args.compare.stem) if args.compare else (args.path.stem, "Compare")

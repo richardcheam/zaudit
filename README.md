@@ -60,7 +60,7 @@ PyTorch and JAX tensors are accepted transparently via duck-typing without impor
 - **No single universal quality score:** Scale-invariant spectral ranks (`erank`, `pr`, `nesum`, `alpha_req`) are blind to shared-mean or scale collapse and are gated to `NaN` (JSON `null`) when `f_U < 1e-6`; always read alongside `f_U` and `F_exc`.
 - **TwoNN vs. discrete clusters:** Cosine `TwoNN` is locally scale-invariant and can stay high on tight isotropic $d$-D Gaussian blobs around discrete modes; `zaudit` pairs `two_nn_to_erank` (`NONLINEAR_MODE_COLLAPSE`) with `r1_to_median_dist` (`CLUSTER_COLLAPSE < 0.05`, calibrated for 0% FP on isotropic Gaussians).
 - **Observational probes:** Episode-split Ridge IDM probes can be confounded by state–action inertia in passive rollouts.
-- **Within-model surprise:** Counterfactual surprise ratios (`r_disc`, `r_act`) are strictly within-model; never compare raw magnitudes across architectures.
+- **Within-model surprise:** Counterfactual surprise ratios (`r_disc`, `r_act`) are strictly within-model; never compare raw magnitudes across architectures. For heavy-tailed nominal streams with transient spikes, pass `surprise_scale="mad"` (CLI `--surprise-scale mad`) to use robust median/MAD calibration with automatic IQR/std fallback.
 - **Gaussianity auto-gate:** Gaussian KL (`kl_full`, `kl_diag`, `kl_gap`) is marked `informational_only` on unit-norm, non-negative, or sparse spaces and thin-QR sliced (`sliced=True`) when $N < 2d$.
 - **Tier A freeze (v0.1.0):** Simulator-backed counterfactual branching, task oracles, CEM-stage probes, UMAP/t-SNE scatter plots, BCa bootstrap, and HTML dashboards are intentionally out of scope for v0.1.0.
 
