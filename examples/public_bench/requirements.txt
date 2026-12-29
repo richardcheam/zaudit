@@ -1,0 +1,7 @@
+torch>=2.2
+transformers>=4.44
+huggingface_hub>=0.25
+datasets>=3.0
+pillow>=10.0
+pyyaml>=6.0
+matplotlib>=3.8

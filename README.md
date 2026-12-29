@@ -41,9 +41,22 @@ zaudit audit path/to/dump.npz --surprise-scale quantile --persistence 1 --json r
 
 PyTorch and JAX tensors are accepted directly via duck-typing (`.detach().cpu().numpy()` / `np.asarray`)—no manual conversion or library import required.
 
-## Checkpoint X-Ray
+## Checkpoint X-Ray (Real Public World Model)
 
-![zaudit Checkpoint X-Ray](docs/xray_demo.png)
+![zaudit Public Checkpoint X-Ray](docs/xray_public_bench.png)
+
+## Public Reference Calibration
+
+Verified on ungated public Hugging Face checkpoints via [`examples/public_bench/`](examples/public_bench/README.md) (strict `< 500 MB` per-artifact cap, zero training, zero simulators; full table in [CALIBRATION_REPORT.md](examples/public_bench/CALIBRATION_REPORT.md)):
+
+| Checkpoint | `f_U` | `F_exc` | `F_tr` | `erank` | `r1/med` | `drift` | `r_disc` | `[ERROR]` Flags |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `facebook/dinov2-small` (`N=1024`) | 0.869 | 0.550 | — | 80.0 | 0.279 | — | — | None |
+| `openai/clip-vit-base-patch32` (`N=1024`) | 0.475 | 0.303 | — | 60.4 | 0.273 | — | — | None *(cone `DEGRADED` warning)* |
+| `DavidSunok/SADL` (`lewm/pusht`, `E=32`) | 0.986 | 0.446 | 0.496 | 27.8 | 0.238 | — | — | None |
+| `DavidSunok/SADL` (`intact/pusht`, `E=32`) | 0.989 | 0.485 | 0.585 | 32.6 | 0.239 | — | — | None |
+| `quentinll/lewm-pusht` (clean, `E=32, H=8`) | 0.983 | 0.588 | 0.571 | 49.5 | 0.471 | **0.320** | **140.0×** | None |
+| `quentinll/lewm-pusht` (action-shuffled) | 0.983 | 0.588 | 0.571 | 49.5 | 0.471 | **1.078** | **14.6×** | `WORSE_THAN_COPY`, `REGRESSION_VS_BASE` |
 
 ## Two-Tier Architecture
 
