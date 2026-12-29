@@ -33,10 +33,10 @@ print(report.to_markdown())
 plot_audit(report, save_path="xray.png")  # requires zaudit[viz]
 ```
 
-**CLI** (auto-detects 2D embeddings vs. 3D rollouts from any `.npz` dump):
+**CLI** (auto-detects 2D embeddings, 3D rollouts, or Tier B counterfactual `.npz` dumps):
 
 ```bash
-zaudit audit path/to/dump.npz --surprise-scale mad --persistence 1 --json report.json --plot xray.png
+zaudit audit path/to/dump.npz --surprise-scale quantile --persistence 1 --json report.json --plot xray.png
 ```
 
 PyTorch and JAX tensors are accepted directly via duck-typing (`.detach().cpu().numpy()` / `np.asarray`)—no manual conversion or library import required.
@@ -45,7 +45,17 @@ PyTorch and JAX tensors are accepted directly via duck-typing (`.detach().cpu().
 
 ![zaudit Checkpoint X-Ray](docs/xray_demo.png)
 
-## Supported Model Families (Tier A)
+## Two-Tier Architecture
+
+- **Tier A — Zero-Friction Geometry & Rollouts (`audit_embeddings`, `audit_rollout`):** Runs on standard cached arrays (`H`, `Z`, `Z_pred`, optional `A`, `Z_pred_base`, `surprise_scores`, `regime_labels`) with dense `[E, T, d]` + `valid_mask` or ragged `Sequence[ArrayLike]` episodes, paired baseline drift deltas (`Z_pred_base`), and `surprise_scale` in `{"std", "mad", "quantile"}`.
+- **Tier B — Opt-In Pure-Array Counterfactual & Decision Audits (`audit_branches`):** Simulator-free audits on cached same-start branch rollouts and planner cost tables:
+  - `branch_decompose`: exact center/response MSE orthogonality and scale–direction $(Q, g, c)$.
+  - `pcse_oracle_audit`: matched-candidate $P/C/S/E$ oracle Spearman & elite physical cost (`MSE_DECISION_INVERSION`, `ENCODER_METRIC_FAILURE`).
+  - `plan_real_spearman`: single-/multi-stage Spearman, Kendall $\tau_a$, soft-margin rate $p$ ($\tau_a \ge q(2p-1)$), and tie guards (`TIE_DOMINATED_REAL_COSTS`, `ELITE_SATURATION`).
+  - `action_nuisance_ratio`: action spread vs. nuisance drift ($D_{\text{act}}, D_{\text{nuis}}, Q_{A/N}, C_\rho, C_{\text{Top1}}$, `NUISANCE_DOMINATED_DYNAMICS`).
+  - `plot_branches`: optional 2×2 Tier B Counterfactual X-Ray (`plot_audit` auto-dispatches on Tier B reports).
+
+## Supported Model Families
 
 | Model Family | Typical Inputs | Key `zaudit` Instruments |
 | --- | --- | --- |
@@ -60,10 +70,10 @@ PyTorch and JAX tensors are accepted directly via duck-typing (`.detach().cpu().
 - **No single universal quality score:** Scale-invariant spectral ranks (`erank`, `pr`, `nesum`, `alpha_req`) are blind to shared-mean or scale collapse and are gated to `NaN` (JSON `null`) when `f_U < 1e-6`; always read alongside `f_U` and `F_exc`.
 - **TwoNN vs. discrete clusters:** Cosine `TwoNN` is locally scale-invariant and can stay high on tight isotropic $d$-D Gaussian blobs around discrete modes; `zaudit` pairs `two_nn_to_erank` (`NONLINEAR_MODE_COLLAPSE`) with `r1_to_median_dist` (`CLUSTER_COLLAPSE < 0.05`, calibrated for 0% FP on isotropic Gaussians).
 - **Observational probes:** Episode-split Ridge IDM probes can be confounded by state–action inertia in passive rollouts.
-- **Within-model surprise:** Counterfactual surprise ratios (`r_disc`, `r_act`) are strictly within-model; never compare raw magnitudes across architectures. For heavy-tailed nominal streams with transient spikes, pass `surprise_scale="mad"` (CLI `--surprise-scale mad`) to use robust median/MAD calibration with automatic IQR/std fallback.
+- **Within-model surprise:** Counterfactual surprise ratios (`r_disc`, `r_act`) are strictly within-model; never compare raw magnitudes across architectures. For heavy-tailed nominal streams use `surprise_scale="mad"`; for zero-inflated / right-skewed streams use `surprise_scale="quantile"` (`quantile_ref=0.95` with automatic `q99`/`std` fallback).
 - **Gaussianity auto-gate:** Gaussian KL (`kl_full`, `kl_diag`, `kl_gap`) is marked `informational_only` on unit-norm, constant-norm (LayerNorm/RMSNorm $\sqrt{d}$ spheres), non-negative, sparse, or small-sample ($N < 5d$) spaces, and thin-QR sliced (`sliced=True`) when $N < 2d$.
 - **Trajectory-aware geometry & multi-regime switches:** `audit_rollout` computes cosine kNN cross-episode (preventing temporal-neighbor false `CLUSTER_COLLAPSE`), downgrades `NONLINEAR_MODE_COLLAPSE` to `info` on spread-out low-DoF manifolds (`r1_to_median_dist >= 0.10`), and supports integer multi-phase `regime_labels` (`0 = nominal`, `1, 2, ... = shifted`), `t = 0` shift onsets, and return-to-nominal `recovery_rate`.
-- **Tier A freeze (v0.1.0):** Simulator-backed counterfactual branching, task oracles, CEM-stage probes, UMAP/t-SNE scatter plots, BCa bootstrap, and HTML dashboards are intentionally out of scope for v0.1.0.
+- **Scope discipline (v0.2.0):** Both Tier A and Tier B stay 100% simulator-free, CPU-only, and pure-array (`numpy` + `scipy` core); UMAP/t-SNE scatter plots, BCa bootstrap, and HTML dashboards remain intentionally out of scope.
 
 ## Provenance
 

@@ -43,7 +43,9 @@ def plot_audit(
     labels: tuple[str, str] | None = None,
     save_path: str | Path | None = None,
 ) -> Any:
-    """Render a 2x2 Checkpoint X-Ray (or 1x2 for static geometry audits)."""
+    """Render a 2x2 Checkpoint X-Ray (or 1x2 static geometry, or Tier B if counterfactual-only)."""
+    if not report.geometry and not report.rollout and report.counterfactual:
+        return plot_branches(report, compare=compare, labels=labels, save_path=save_path)
     try:
         import matplotlib
 
@@ -175,6 +177,126 @@ def plot_audit(
         ax_surp.legend(fontsize=8, framealpha=0.85, loc="best")
 
     fig.suptitle("zaudit Checkpoint X-Ray", fontsize=12, fontweight="bold")
+    if save_path is not None:
+        out = Path(save_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(out, dpi=150)
+    return fig
+
+
+def plot_branches(
+    report: AuditReport,
+    compare: AuditReport | None = None,
+    labels: tuple[str, str] | None = None,
+    save_path: str | Path | None = None,
+) -> Any:
+    """Render a 2x2 Tier B Counterfactual X-Ray (requires `zaudit[viz]`)."""
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError as exc:
+        raise ImportError(
+            'Install optional plotting support with: pip install "zaudit[viz]"'
+        ) from exc
+
+    _ = compare
+    lbl_a = labels[0] if labels is not None else "Model"
+    fig, axes = plt.subplots(2, 2, figsize=(11.8, 8.6), dpi=150, constrained_layout=True)
+    ax_mse, ax_pcse, ax_stage, ax_nuis = axes.ravel()
+    cf = report.counterfactual
+
+    # 1. Center vs Response MSE share + (g, c, Q)
+    bd = cf.get("branch_decompose")
+    if bd:
+        vals = [bd["mse_center"], bd["mse_response"]]
+        ax_mse.bar(["Center MSE", "Response MSE"], vals, color=[PALETTE["wake"], PALETTE["a"]])
+        sub1 = (
+            f"share={bd['center_mse_share']:.0%}  Q={bd['response_q']:.2f}  "
+            f"g={bd['response_gain']:.2f}  c={bd['response_cosine']:.2f}"
+        )
+        ax_mse.set_title(f"Branch MSE Decomposition ({lbl_a})\n{sub1}", fontsize=9, pad=8)
+        ax_mse.set_ylabel("Mean Squared Error")
+    else:
+        ax_mse.set_title("Branch MSE Decomposition\n(not provided)", fontsize=9, pad=8)
+    ax_mse.grid(alpha=0.25, axis="y")
+
+    # 2. P/C/S/E Spearman & Elite Cost bars with 95% CI error bars
+    pcse = cf.get("pcse_oracle")
+    if pcse:
+        modes = ["P", "C", "S", "E"]
+        x = np.arange(len(modes))
+        sp_vals = [pcse[f"spearman_{m}"] for m in modes]
+        yerr = []
+        for m, v in zip(modes, sp_vals, strict=True):
+            ci = report.ci_95.get(f"pcse.spearman_{m}")
+            yerr.append([max(0.0, v - ci[0]), max(0.0, ci[1] - v)] if ci else [0.0, 0.0])
+        ax_pcse.bar(x, sp_vals, yerr=np.array(yerr).T, capsize=3, color=PALETTE["a"], alpha=0.85)
+        ax_pcse.set_xticks(x, modes)
+        sub2 = (
+            f"S-C ρ={pcse['s_minus_c_spearman']:+.2f}  "
+            f"S-C elite={pcse['s_minus_c_elite_cost']:+.2f}"
+        )
+        ax_pcse.set_title(f"P / C / S / E Oracle Spearman\n{sub2}", fontsize=9, pad=8)
+        ax_pcse.set_ylabel("Midrank Spearman ρ")
+    else:
+        ax_pcse.set_title("P / C / S / E Oracle\n(not provided)", fontsize=9, pad=8)
+    ax_pcse.grid(alpha=0.25, axis="y")
+
+    # 3. Stage-wise Spearman + soft-margin rate p + defined_pair_fraction badge
+    prs = cf.get("plan_real_spearman")
+    if prs:
+        names = list(prs.keys())
+        x = np.arange(len(names))
+        w = 0.35
+        sp = [prs[n]["spearman"] for n in names]
+        pm = [prs[n]["soft_margin_rate"] for n in names]
+        ax_stage.bar(x - w / 2, sp, width=w, color=PALETTE["a"], label="Spearman ρ")
+        ax_stage.bar(x + w / 2, pm, width=w, color=PALETTE["wake"], label="Soft-margin p")
+        ax_stage.set_xticks(x, names)
+        min_def = min(prs[n]["defined_pair_fraction"] for n in names)
+        ax_stage.set_title(
+            f"Plan vs Real Alignment\n[min defined={min_def:.0%}]", fontsize=9, pad=8
+        )
+        ax_stage.set_ylabel("Score")
+        ax_stage.legend(fontsize=8, framealpha=0.85, loc="best")
+    else:
+        ax_stage.set_title("Plan vs Real Alignment\n(not provided)", fontsize=9, pad=8)
+    ax_stage.grid(alpha=0.25, axis="y")
+
+    # 4. (D_act, D_nuis) scatter with D_nuis / D_act = 0.5 threshold & flip markers
+    anr = cf.get("action_nuisance")
+    nuis_c = report.curves.get("nuisance")
+    if anr and nuis_c:
+        da, dn, fl = nuis_c["d_act"], nuis_c["d_nuis"], nuis_c["nuisance_flip"] > 0.0
+        ax_nuis.scatter(
+            da[~fl], dn[~fl], s=26, alpha=0.75, color=PALETTE["a"], label="Stable Top-1"
+        )
+        if np.any(fl):
+            ax_nuis.scatter(
+                da[fl], dn[fl], s=38, marker="x", color=PALETTE["b"], label="Top-1 Flip"
+            )
+        xmax = max(float(np.max(da)) * 1.1, 1e-3)
+        ax_nuis.plot(
+            [0.0, xmax],
+            [0.0, 0.5 * xmax],
+            ls="--",
+            color=PALETTE["muted"],
+            label="D_nuis = 0.5 D_act",
+        )
+        sub4 = (
+            f"Q_A/N={anr['q_a_n']:.2f}  C_top1={anr['c_top1']:.2f}  "
+            f"flip={anr['nuisance_flip_rate']:.0%}"
+        )
+        ax_nuis.set_title(f"Action vs Nuisance Spread\n{sub4}", fontsize=9, pad=8)
+        ax_nuis.set(xlabel="D_act", ylabel="D_nuis")
+        ax_nuis.legend(fontsize=8, framealpha=0.85, loc="best")
+    else:
+        ax_nuis.set_title("Action vs Nuisance Spread\n(not provided)", fontsize=9, pad=8)
+    ax_nuis.grid(alpha=0.25)
+
+    fig.suptitle("zaudit Tier B Counterfactual X-Ray", fontsize=12, fontweight="bold")
     if save_path is not None:
         out = Path(save_path)
         out.parent.mkdir(parents=True, exist_ok=True)

@@ -49,11 +49,12 @@ def _fmt(val: Any) -> str:
 
 @dataclass
 class AuditReport:
-    """Structured output of `audit_embeddings` or `audit_rollout`."""
+    """Structured output of `audit_embeddings`, `audit_rollout`, or `audit_branches`."""
 
     profile: dict[str, Any] = field(default_factory=dict)
     geometry: dict[str, Any] = field(default_factory=dict)
     rollout: dict[str, Any] = field(default_factory=dict)
+    counterfactual: dict[str, Any] = field(default_factory=dict)
     ci_95: dict[str, Any] = field(default_factory=dict)
     flags: list[Flag] = field(default_factory=list)
     caveats: list[str] = field(default_factory=list)
@@ -63,17 +64,18 @@ class AuditReport:
         return any(f.code == code for f in self.flags)
 
     def to_dict(self) -> dict[str, Any]:
-        return _to_builtin(
-            {
-                "profile": self.profile,
-                "geometry": self.geometry,
-                "rollout": self.rollout,
-                "ci_95": self.ci_95,
-                "flags": self.flags,
-                "caveats": self.caveats,
-                "curves": self.curves,
-            }
-        )
+        payload: dict[str, Any] = {
+            "profile": self.profile,
+            "geometry": self.geometry,
+            "rollout": self.rollout,
+            "ci_95": self.ci_95,
+            "flags": self.flags,
+            "caveats": self.caveats,
+            "curves": self.curves,
+        }
+        if self.counterfactual:
+            payload["counterfactual"] = self.counterfactual
+        return _to_builtin(payload)
 
     def to_json(self, path: str | Path | None = None) -> str:
         payload = json.dumps(self.to_dict(), indent=2, sort_keys=True)
@@ -100,6 +102,14 @@ class AuditReport:
             for k, v in self.rollout.items():
                 if not isinstance(v, (list, np.ndarray)):
                     lines.append(f"| `{k}` | {_fmt(v)} |")
+        if self.counterfactual:
+            lines.extend(["", "## Counterfactual (Tier B)"])
+            for sec, m in self.counterfactual.items():
+                if isinstance(m, dict):
+                    lines.extend([f"### `{sec}`", "| Metric | Value |", "| --- | --- |"])
+                    for k, v in m.items():
+                        if not isinstance(v, (dict, list, np.ndarray)):
+                            lines.append(f"| `{k}` | {_fmt(v)} |")
         if self.caveats:
             lines.extend(["", "## Caveats & Blind Spots"])
             lines.extend([f"- {c}" for c in self.caveats])

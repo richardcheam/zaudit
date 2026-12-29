@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from .audit import AuditReport
+from .counterfactual import audit_branches
 from .geometry import audit_embeddings
 from .rollout import audit_rollout
 from .viz import plot_audit
@@ -25,6 +26,22 @@ def _audit_npz(
 ) -> AuditReport:
     with np.load(path, allow_pickle=False) as data:
         keys = set(data.files)
+        tier_b_keys = {"Z_pred_branches", "Z_real_branches", "C_lat", "dZ_clean"}
+        if keys & tier_b_keys:
+            bkw = {
+                k: data[k]
+                for k in (
+                    "Z_pred_branches",
+                    "Z_real_branches",
+                    "Z_goal",
+                    "C_real",
+                    "C_lat",
+                    "dZ_clean",
+                    "dZ_noisy",
+                )
+                if k in keys
+            }
+            return audit_branches(n_boot=n_boot, seed=seed, **bkw)
         if "Z" in keys and data["Z"].ndim == 3:
             kw = {
                 k: data[k]
@@ -33,9 +50,11 @@ def _audit_npz(
                     "A",
                     "Z_pred_1step",
                     "Z_pred_action_swap",
+                    "Z_pred_base",
                     "surprise_scores",
                     "regime_labels",
                     "calib_episodes",
+                    "valid_mask",
                 )
                 if k in keys
             }
@@ -76,9 +95,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--n-boot", type=int, default=200, help="Bootstrap draws for rollout drift CIs.")
     p.add_argument(
         "--surprise-scale",
-        choices=("std", "mad"),
+        choices=("std", "mad", "quantile"),
         default="std",
-        help="Surprise calibration scale ('std' or robust 'mad').",
+        help="Surprise calibration scale ('std', 'mad', or 'quantile').",
     )
     p.add_argument("--tau-wake", type=float, default=2.0, help="Nominal FPR wake threshold.")
     p.add_argument("--tau-switch", type=float, default=4.0, help="Switch detection threshold.")

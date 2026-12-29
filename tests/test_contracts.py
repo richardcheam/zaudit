@@ -10,7 +10,14 @@ import sys
 import numpy as np
 import pytest
 
-from zaudit import AuditReport, audit_embeddings, audit_rollout, plot_audit
+from zaudit import (
+    AuditReport,
+    audit_branches,
+    audit_embeddings,
+    audit_rollout,
+    plot_audit,
+    plot_branches,
+)
 from zaudit.__main__ import main as cli_main
 
 
@@ -296,6 +303,109 @@ def test_multiregime_integer_switches_and_t0_onset():
     assert rep0.rollout["mean_detection_delay"] == 0.0
 
 
+def test_ragged_vs_valid_mask_parity_and_dense_equivalence():
+    """Ragged list[ndarray] matches padded+valid_mask bitwise, and equal lengths match dense."""
+    rng = np.random.default_rng(207)
+    E, d, d_a = 12, 10, 3
+    lens = [8, 12, 10, 14, 9, 11, 13, 10, 12, 8, 14, 10]
+    T_max = max(lens)
+
+    Z_list = [rng.standard_normal((L, d)) for L in lens]
+    A_list = [rng.standard_normal((L - 1, d_a)) for L in lens]
+    Zp_list = [
+        z[1 : min(6, len(z))] + 0.1 * rng.standard_normal((min(5, len(z) - 1), d)) for z in Z_list
+    ]
+
+    Z_pad = np.zeros((E, T_max, d))
+    A_pad = np.zeros((E, T_max - 1, d_a))
+    Zp_pad = np.zeros((E, 5, d))
+    vm = np.zeros((E, T_max), dtype=bool)
+    for i, L in enumerate(lens):
+        Z_pad[i, :L] = Z_list[i]
+        A_pad[i, : L - 1] = A_list[i]
+        Zp_pad[i, : Zp_list[i].shape[0]] = Zp_list[i]
+        vm[i, :L] = True
+
+    r_rag = audit_rollout(Z_list, Zp_list, A=A_list, n_boot=100, seed=7)
+    r_pad = audit_rollout(Z_pad, Zp_pad, A=A_pad, valid_mask=vm, n_boot=100, seed=7)
+    assert r_rag.to_json() == r_pad.to_json()
+    assert r_rag.rollout["min_episode_len"] == 8
+    assert r_rag.rollout["max_episode_len"] == 14
+    assert r_rag.rollout["valid_step_fraction"] < 1.0
+
+    # Equal-length ragged list matches dense array on core metrics
+    Z_eq = rng.standard_normal((E, 10, d))
+    Zp_eq = Z_eq[:, 1:6, :] + 0.1 * rng.standard_normal((E, 5, d))
+    r_dense = audit_rollout(Z_eq, Zp_eq, n_boot=100, seed=7)
+    r_eq = audit_rollout(
+        [Z_eq[i] for i in range(E)], [Zp_eq[i] for i in range(E)], n_boot=100, seed=7
+    )
+    assert abs(r_dense.rollout["drift_mean"] - r_eq.rollout["drift_mean"]) < 1e-12
+    assert abs(r_dense.geometry["Z"]["erank"] - r_eq.geometry["Z"]["erank"]) < 1e-12
+
+
+def test_paired_z_pred_base_improvement_and_regression():
+    """Paired Z_pred_base reports win-rate/delta CI and flags REGRESSION_VS_BASE when worse."""
+    rng = np.random.default_rng(208)
+    E, T, d, H = 20, 14, 12, 8
+    Z = np.cumsum(rng.standard_normal((E, T, d)) * 0.4, axis=1)
+    Z_good = Z[:, 1 : 1 + H, :] + 0.05 * rng.standard_normal((E, H, d))
+    Z_bad = Z[:, 1 : 1 + H, :] + 0.35 * rng.standard_normal((E, H, d))
+
+    rep_imp = audit_rollout(Z, Z_good, Z_pred_base=Z_bad, n_boot=200, seed=0)
+    assert rep_imp.rollout["delta_drift_mean"] < 0.0
+    assert rep_imp.rollout["episode_win_rate"] == 1.0
+    assert rep_imp.rollout["mse_rel_improvement"] > 0.5
+    assert not rep_imp.has_flag("REGRESSION_VS_BASE")
+
+    rep_reg = audit_rollout(Z, Z_bad, Z_pred_base=Z_good, n_boot=200, seed=0)
+    assert rep_reg.rollout["delta_drift_mean"] > 0.0
+    assert rep_reg.ci_95["delta_drift_mean"][0] > 0.0
+    assert rep_reg.rollout["episode_win_rate"] == 0.0
+    assert rep_reg.has_flag("REGRESSION_VS_BASE")
+
+
+def test_quantile_fallback_chain_and_cli_tier_b(tmp_path, capsys):
+    """Quantile scale falls back to q99/std; CLI handles --surprise-scale quantile & Tier B."""
+    rng = np.random.default_rng(209)
+    E, T, d = 10, 30, 6
+    Z = rng.standard_normal((E, T, d))
+
+    # 97% exact zeros, 3% at 2.0 -> q95 == 0, q99 == 2.0 -> quantile_q99_fallback
+    s_q99 = np.zeros((E, T - 1), dtype=np.float64)
+    s_q99[:, -1] = 2.0  # 1/29 = 3.4% > 1%
+    rep_q99 = audit_rollout(
+        Z, surprise_scores=s_q99, surprise_scale="quantile", quantile_ref=0.95, n_boot=0, seed=0
+    )
+    assert rep_q99.rollout["surprise_scale_used"] == "quantile_q99_fallback"
+    assert np.all(np.isfinite(rep_q99.curves["s_t_example"]))
+
+    # Strictly constant -> std_fallback
+    s_const = np.ones((E, T - 1), dtype=np.float64)
+    rep_st = audit_rollout(Z, surprise_scores=s_const, surprise_scale="quantile", n_boot=0, seed=0)
+    assert rep_st.rollout["surprise_scale_used"] == "std_fallback"
+
+    # CLI --surprise-scale quantile
+    npz_q = tmp_path / "q.npz"
+    np.savez(npz_q, Z=Z, surprise_scores=s_q99)
+    out_q = tmp_path / "q.json"
+    assert (
+        cli_main(["audit", str(npz_q), "--surprise-scale", "quantile", "--json", str(out_q)]) == 0
+    )
+    assert json.loads(out_q.read_text())["rollout"]["surprise_scale_requested"] == "quantile"
+
+    # CLI Tier B auto-detection
+    S, K = 16, 12
+    zp = rng.standard_normal((S, K, d))
+    zr = zp + 0.2 * rng.standard_normal((S, K, d))
+    npz_b = tmp_path / "tier_b.npz"
+    np.savez(npz_b, Z_pred_branches=zp, Z_real_branches=zr)
+    out_b = tmp_path / "tier_b.json"
+    assert cli_main(["audit", str(npz_b), "--n-boot", "20", "--json", str(out_b)]) == 0
+    assert "branch_decompose" in json.loads(out_b.read_text())["counterfactual"]
+    assert "Counterfactual (Tier B)" in capsys.readouterr().out
+
+
 def test_validation_errors():
     """Invalid shapes or non-finite arrays raise ValueError."""
     with pytest.raises(ValueError):
@@ -362,3 +472,50 @@ def test_plot_audit_layout_and_overlap_audit(tmp_path):
             assert not t1.overlaps(t2), f"Panel titles overlap: {t1} vs {t2}"
     for tb, lb in zip(title_boxes, leg_boxes, strict=True):
         assert not tb.overlaps(lb), f"Panel title overlaps legend: {tb} vs {lb}"
+
+
+def test_plot_branches_layout_and_overlap_audit(tmp_path):
+    """Automated Tier B plot_branches bbox overlap check (and plot_audit auto-dispatch)."""
+    pytest.importorskip("matplotlib")
+    rng = np.random.default_rng(210)
+    S, K, d = 24, 16, 12
+    zr = rng.standard_normal((S, K, d))
+    zp = zr + 0.25 * rng.standard_normal((S, K, d))
+    zg = rng.standard_normal((S, d))
+    cr = np.sum((zr - zg[:, None, :]) ** 2, axis=-1)
+    cl = np.sum((zp - zg[:, None, :]) ** 2, axis=-1)
+    dc = rng.standard_normal((S, 8, d))
+    dn = dc[:, None, :, :] + 0.4 * rng.standard_normal((S, 2, 8, d))
+
+    rep = audit_branches(
+        Z_pred_branches=zp,
+        Z_real_branches=zr,
+        Z_goal=zg,
+        C_real=cr,
+        stages={"random": (cl, cr), "elite": (cl[:, :8], cr[:, :8])},
+        dZ_clean=dc,
+        dZ_noisy=dn,
+        top_k=6,
+        n_boot=50,
+        seed=0,
+    )
+    out = tmp_path / "branches.png"
+    fig = plot_audit(rep, save_path=out)  # tests auto-dispatch to plot_branches
+    assert out.exists() and out.stat().st_size > 1000
+
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    fig_box = fig.bbox
+    title_boxes = [ax.title.get_window_extent(renderer) for ax in fig.axes]
+    for tb in title_boxes:
+        assert tb.x0 >= fig_box.x0 - 2 and tb.x1 <= fig_box.x1 + 2
+        assert tb.y0 >= fig_box.y0 - 2 and tb.y1 <= fig_box.y1 + 2
+    for i, t1 in enumerate(title_boxes):
+        for t2 in title_boxes[i + 1 :]:
+            assert not t1.overlaps(t2), f"Tier B panel titles overlap: {t1} vs {t2}"
+    for ax in fig.axes:
+        if ax.get_legend() is not None:
+            assert not ax.title.get_window_extent(renderer).overlaps(
+                ax.get_legend().get_window_extent(renderer)
+            )
+    assert plot_branches(rep) is not None
