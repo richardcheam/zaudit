@@ -17,7 +17,7 @@ from ._utils import (
 from .audit import AuditReport, Flag
 from .geometry import GEOMETRY_CAVEATS, _audit_single_space, _transmission_f_tr
 
-RIDGE_ALPHAS = (1e-3, 1e-1, 1e1, 1e3, 1e5, 1e6)
+RIDGE_ALPHAS = tuple(float(a) for a in np.logspace(-3, 8, 12))
 
 
 def _fit_ridge_gcv(
@@ -95,7 +95,7 @@ def _switch_calibration(
     median_nom = float(np.median(cal_nom))
     mad_sigma = float(1.4826022185 * np.median(np.abs(cal_nom - median_nom)))
     tail_ratio = float(sigma_nom / (mad_sigma + EPS)) if mad_sigma > EPS else float("nan")
-    zero_frac = float(np.mean(cal_nom <= EPS))
+    zero_frac = float(np.mean(np.abs(cal_nom) <= EPS))
     q50 = float(np.quantile(cal_nom, 0.50))
     q_ref = float(np.quantile(cal_nom, quantile_ref))
     q_sigma = float((q_ref - q50) / float(stats.norm.ppf(quantile_ref)))
@@ -171,6 +171,22 @@ def _switch_calibration(
                 f"zero_fraction_nom={zero_frac:.2f} >= 0.30; consider surprise_scale='quantile'.",
             )
         )
+    if surprise_scale == "quantile" and scale_used == "std_fallback":
+        flags.append(
+            Flag(
+                "DEGENERATE_SURPRISE_BASELINE",
+                "warning",
+                "Calibration nominal surprise has zero quantile spread through q99 (std_fallback).",
+            )
+        )
+        if zero_frac >= 0.30:
+            flags.append(
+                Flag(
+                    "ZERO_INFLATED_SURPRISE_BASELINE",
+                    "warning",
+                    f"zero_fraction_nom={zero_frac:.2f} >= 0.30 with degenerate quantile baseline.",
+                )
+            )
 
     out: dict[str, Any] = {
         "mu_nom": mu_nom,
@@ -199,6 +215,7 @@ def _switch_calibration(
         out["switch_auroc"] = float(u_stat / (n_pos * n_neg))
 
         delays: list[int] = []
+        by_trans: dict[str, list[int | None]] = {}
         n_onsets, n_ret, n_rec, p_len = 0, 0, 0, max(1, int(persistence))
         for ep_s, ep_r, ep_v in zip(s_eval, r_eval, v_eval, strict=True):
             sv, rv = ep_s[ep_v], ep_r[ep_v]
@@ -208,10 +225,14 @@ def _switch_calibration(
             onsets.extend((np.flatnonzero((rv[1:] != 0) & (rv[1:] != rv[:-1])) + 1).tolist())
             for t0 in onsets:
                 n_onsets += 1
+                tr_key = f"start->{int(rv[0])}" if t0 == 0 else f"{int(rv[t0 - 1])}->{int(rv[t0])}"
+                det_delay: int | None = None
                 for t in range(int(t0), sv.size - p_len + 1):
                     if np.all(sv[t : t + p_len] >= tau_switch):
-                        delays.append(int(t + p_len - 1 - t0))
+                        det_delay = int(t + p_len - 1 - t0)
+                        delays.append(det_delay)
                         break
+                by_trans.setdefault(tr_key, []).append(det_delay)
             for t0 in (np.flatnonzero((rv[1:] == 0) & (rv[:-1] != 0)) + 1).tolist():
                 n_ret += 1
                 if np.any(sv[int(t0) : min(sv.size, int(t0) + p_len)] < tau_wake):
@@ -219,6 +240,19 @@ def _switch_calibration(
         out["n_regime_transitions"] = n_onsets
         out["detection_rate"] = float(len(delays) / n_onsets) if n_onsets > 0 else float("nan")
         out["mean_detection_delay"] = float(np.mean(delays)) if delays else float("nan")
+        if by_trans:
+            out["detection_rate_by_transition"] = {
+                k: {
+                    "n": len(v),
+                    "detection_rate": float(sum(d is not None for d in v) / len(v)),
+                    "mean_delay": (
+                        float(np.mean([d for d in v if d is not None]))
+                        if any(d is not None for d in v)
+                        else float("nan")
+                    ),
+                }
+                for k, v in by_trans.items()
+            }
         if n_ret > 0:
             out["n_return_to_nominal"] = n_ret
             out["recovery_rate"] = float(n_rec / n_ret)
@@ -246,6 +280,7 @@ def audit_rollout(
     regime_labels: Any | None = None,
     calib_episodes: Any | None = None,
     valid_mask: Any | None = None,
+    surprise_mask: Any | None = None,
     tau_wake: float = 2.0,
     tau_switch: float = 4.0,
     persistence: int = 3,
@@ -342,21 +377,27 @@ def audit_rollout(
             den_m = np.where(h_mask, den_ep, 0.0).sum(axis=0) / np.maximum(cnt, 1)
             drift_by_h = np.where(valid_h, num_m / (den_m + EPS), np.nan)
             report.rollout["valid_episodes_by_h"] = cnt.astype(int).tolist()
+            if not np.any(valid_h):
+                report.caveats.append(
+                    "No valid episodes at t=0 for drift(h); use surprise_mask (not valid_mask) "
+                    "to exclude warmup steps without masking the t=0 rollout anchor."
+                )
         else:
             drift_by_h = num_ep.mean(axis=0) / (den_ep.mean(axis=0) + EPS)
-        drift_mean = float(np.nanmean(drift_by_h))
+        fin_d = drift_by_h[np.isfinite(drift_by_h)]
+        drift_mean = float(np.mean(fin_d)) if fin_d.size > 0 else float("nan")
         report.rollout.update({"drift_by_h": drift_by_h.tolist(), "drift_mean": drift_mean})
         report.curves["drift_by_h"] = drift_by_h
         if n_boot > 0 and E >= 2:
             lo, hi, m_ci = episode_percentile_bootstrap(num_ep, den_ep, n_boot, seed, mask=h_mask)
             report.ci_95["drift_mean"] = [m_ci[0], m_ci[1]]
             report.curves.update({"drift_ci_lo": lo, "drift_ci_hi": hi})
-        if np.any(drift_by_h[np.isfinite(drift_by_h)] >= 1.0):
+        if fin_d.size > 0 and np.any(fin_d >= 1.0):
             report.flags.append(
                 Flag(
                     "WORSE_THAN_COPY",
                     "error",
-                    f"max drift(h)={float(np.nanmax(drift_by_h)):.3f} >= 1.0.",
+                    f"max drift(h)={float(np.max(fin_d)):.3f} >= 1.0.",
                 )
             )
 
@@ -380,10 +421,19 @@ def audit_rollout(
             else:
                 drift_base_by_h = num_b.mean(axis=0) / (den_ep.mean(axis=0) + EPS)
             delta_by_h = drift_by_h - drift_base_by_h
+            fin_db = drift_base_by_h[np.isfinite(drift_base_by_h)]
+            fin_dl = delta_by_h[np.isfinite(delta_by_h)]
             report.rollout["drift_base_by_h"] = drift_base_by_h.tolist()
-            report.rollout["drift_base_mean"] = float(np.nanmean(drift_base_by_h))
+            report.rollout["drift_base_mean"] = (
+                float(np.mean(fin_db)) if fin_db.size > 0 else float("nan")
+            )
             report.rollout["delta_drift_by_h"] = delta_by_h.tolist()
-            report.rollout["delta_drift_mean"] = float(np.nanmean(delta_by_h))
+            report.rollout["delta_drift_mean"] = (
+                float(np.mean(fin_dl)) if fin_dl.size > 0 else float("nan")
+            )
+            if H_len >= 3:
+                slope = float(delta_by_h[-1] - delta_by_h[0])
+                report.rollout["delta_drift_slope"] = slope
             sq_p = np.sum((Z_pred_arr - Z_arr[:, 1 : 1 + H_len, :]) ** 2, axis=-1)
             sq_b = np.sum((Zb_arr - Z_arr[:, 1 : 1 + H_len, :]) ** 2, axis=-1)
             if pair_mask is not None:
@@ -391,8 +441,13 @@ def audit_rollout(
                 ep_ok = ep_cnt > 0
                 ep_mp = np.where(pair_mask, sq_p, 0.0).sum(axis=1)[ep_ok] / ep_cnt[ep_ok]
                 ep_mb = np.where(pair_mask, sq_b, 0.0).sum(axis=1)[ep_ok] / ep_cnt[ep_ok]
-                rel_imp = float(
-                    1.0 - float(np.sum(sq_p[pair_mask])) / (float(np.sum(sq_b[pair_mask])) + EPS)
+                rel_imp = (
+                    float(
+                        1.0
+                        - float(np.sum(sq_p[pair_mask])) / (float(np.sum(sq_b[pair_mask])) + EPS)
+                    )
+                    if np.any(pair_mask)
+                    else float("nan")
                 )
             else:
                 ep_mp, ep_mb = sq_p.mean(axis=1), sq_b.mean(axis=1)
@@ -402,12 +457,12 @@ def audit_rollout(
                 float(np.mean(ep_mp < ep_mb)) if ep_mp.size else float("nan")
             )
             if n_boot > 0 and E >= 2:
-                d_lo, d_hi, dm_ci = paired_drift_bootstrap(
+                d_lo, d_hi, dm_ci, sl_ci, last_ci = paired_drift_bootstrap(
                     num_ep, num_b, den_ep, n_boot, seed, mask=pair_mask
                 )
                 report.ci_95["delta_drift_mean"] = [dm_ci[0], dm_ci[1]]
                 report.curves.update({"delta_drift_ci_lo": d_lo, "delta_drift_ci_hi": d_hi})
-                if dm_ci[0] > 0.0:
+                if np.isfinite(dm_ci[0]) and dm_ci[0] > 0.0:
                     report.flags.append(
                         Flag(
                             "REGRESSION_VS_BASE",
@@ -416,6 +471,28 @@ def audit_rollout(
                             "> 0 vs baseline.",
                         )
                     )
+                if H_len >= 3:
+                    report.ci_95["delta_drift_slope"] = [sl_ci[0], sl_ci[1]]
+                    report.ci_95["delta_drift_last"] = [last_ci[0], last_ci[1]]
+                    slope = float(delta_by_h[-1] - delta_by_h[0])
+                    if (
+                        np.isfinite(delta_by_h[-1])
+                        and delta_by_h[-1] > 0.0
+                        and np.isfinite(slope)
+                        and slope > 0.0
+                        and (
+                            (np.isfinite(sl_ci[0]) and sl_ci[0] > 0.0)
+                            or (np.isfinite(last_ci[0]) and last_ci[0] > 0.0)
+                        )
+                    ):
+                        report.flags.append(
+                            Flag(
+                                "LATE_HORIZON_DIVERGENCE",
+                                "warning",
+                                f"delta_drift_last={delta_by_h[-1]:.3f} > 0, "
+                                f"slope={slope:+.3f} > 0 vs baseline.",
+                            )
+                        )
 
     trans_mask: np.ndarray | None = (vm[:, :-1] & vm[:, 1:]) if vm is not None else None
 
@@ -432,9 +509,9 @@ def audit_rollout(
             if zp1_lens is not None:
                 zp1_mask &= np.arange(zp1.shape[1])[None, :] < zp1_lens[:, None]
     elif Z_pred_arr is not None:
-        zp1 = Z_pred_arr if Z_pred_arr.shape[1] == T - 1 else Z_pred_arr[:, 0:1, :]
+        zp1 = Z_pred_arr[:, 0:1, :]
         if h_mask is not None:
-            zp1_mask = h_mask if Z_pred_arr.shape[1] == T - 1 else h_mask[:, 0:1]
+            zp1_mask = h_mask[:, 0:1]
 
     if A is not None and E >= 6:
         if isinstance(A, (list, tuple)):
@@ -515,10 +592,18 @@ def audit_rollout(
                 dZ[va][trans_mask[va]],
             )
         report.rollout["action_mse_gain"] = float(1.0 - mse_za / (mse_z + EPS))
-        if r2_real < 0.0:
+        if (2 * d_Z > X_tr_r.shape[0]) or (r2_real < 0.0):
+            report.flags.append(
+                Flag(
+                    "IDM_UNDERDETERMINED",
+                    "info",
+                    f"Ridge IDM underdetermined (2*d_Z={2 * d_Z}, N_train={X_tr_r.shape[0]}, "
+                    f"r2_idm_real={r2_real:.3f}); prefer r_act via Z_pred_action_swap.",
+                )
+            )
             report.caveats.append(
-                "Ridge IDM probe is underdetermined (r2_idm_real < 0); prefer r_act_median / "
-                "r_act_exceedance via Z_pred_action_swap for action-sensitivity checks."
+                "Ridge IDM probe is underdetermined (2*d_Z > N_train or r2_idm_real < 0); "
+                "prefer r_act_median / r_act_exceedance via Z_pred_action_swap."
             )
         report.caveats.append(
             "Observational Ridge probes can be confounded by state–action inertia in passive "
@@ -576,11 +661,29 @@ def audit_rollout(
         if s_lens is not None:
             sm_s = np.arange(T - 1)[None, :] < s_lens[:, None]
             score_mask = sm_s if score_mask is None else (score_mask & sm_s)
-    elif zp1 is not None:
+    elif Z_pred_1step is not None and zp1 is not None:
         scores = np.linalg.norm(Z_arr[:, 1 : 1 + zp1.shape[1], :] - zp1, axis=-1)
         score_mask = zp1_mask
+    elif Z_pred_arr is not None:
+        scores = np.linalg.norm(Z_arr[:, 1:2, :] - Z_pred_arr[:, 0:1, :], axis=-1)
+        score_mask = h_mask[:, 0:1] if h_mask is not None else None
+        report.caveats.append(
+            "Surprise calibration fell back to 1-step open-loop predictions (h=1 only); "
+            "pass surprise_scores or Z_pred_1step for full per-timestep calibration."
+        )
 
-    if scores is not None:
+    if scores is not None and surprise_mask is not None:
+        sm_arr, sm_lens = pack_sequence(surprise_mask, 1, "surprise_mask")
+        sm_b = sm_arr > 0.5
+        if sm_lens is not None:
+            sm_b &= np.arange(sm_b.shape[1])[None, :] < sm_lens[:, None]
+        if scores.shape[1] == 1 and sm_b.shape == (E, T - 1):
+            sm_b = sm_b[:, 0:1]
+        if sm_b.shape != scores.shape:
+            raise ValueError(f"surprise_mask shape {sm_b.shape} != scores shape {scores.shape}")
+        score_mask = sm_b if score_mask is None else (score_mask & sm_b)
+
+    if scores is not None and (score_mask is None or np.any(score_mask)):
         sw_m, sw_f, sw_cav, sw_c = _switch_calibration(
             scores,
             regime_labels,

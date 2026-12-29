@@ -6,6 +6,7 @@ import builtins
 import json
 import math
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -384,6 +385,7 @@ def test_quantile_fallback_chain_and_cli_tier_b(tmp_path, capsys):
     s_const = np.ones((E, T - 1), dtype=np.float64)
     rep_st = audit_rollout(Z, surprise_scores=s_const, surprise_scale="quantile", n_boot=0, seed=0)
     assert rep_st.rollout["surprise_scale_used"] == "std_fallback"
+    assert rep_st.has_flag("DEGENERATE_SURPRISE_BASELINE")
 
     # CLI --surprise-scale quantile
     npz_q = tmp_path / "q.npz"
@@ -404,6 +406,132 @@ def test_quantile_fallback_chain_and_cli_tier_b(tmp_path, capsys):
     assert cli_main(["audit", str(npz_b), "--n-boot", "20", "--json", str(out_b)]) == 0
     assert "branch_decompose" in json.loads(out_b.read_text())["counterfactual"]
     assert "Counterfactual (Tier B)" in capsys.readouterr().out
+
+
+def test_v021_signed_stream_and_degenerate_quantile():
+    """Fix 1: Signed N(0,1) has zero_fraction_nom==0; all-zero quantile fires degenerate flags."""
+    rng = np.random.default_rng(211)
+    E, T, d = 16, 30, 8
+    Z = rng.standard_normal((E, T, d))
+    signed = rng.standard_normal((E, T - 1))
+    rep_signed = audit_rollout(Z, surprise_scores=signed, surprise_scale="std", n_boot=0, seed=0)
+    assert rep_signed.rollout["zero_fraction_nom"] == 0.0
+    assert not rep_signed.has_flag("ZERO_INFLATED_SURPRISE_BASELINE")
+
+    zeros = np.zeros((E, T - 1), dtype=np.float64)
+    rep_deg = audit_rollout(Z, surprise_scores=zeros, surprise_scale="quantile", n_boot=0, seed=0)
+    assert rep_deg.rollout["surprise_scale_used"] == "std_fallback"
+    assert rep_deg.has_flag("DEGENERATE_SURPRISE_BASELINE")
+    assert rep_deg.has_flag("ZERO_INFLATED_SURPRISE_BASELINE")
+
+
+def test_v021_1step_fallback_no_multihorizon_pooling():
+    """Fix 2: Fallback surprise without Z_pred_1step uses h=1 only (no heavy-tail inflation)."""
+    rng = np.random.default_rng(212)
+    E, T, d = 24, 10, 12
+    Z = np.cumsum(rng.standard_normal((E, T, d)) * 0.3, axis=1)
+    # Multi-step Z_pred with H == T-1 whose error grows sharply with horizon h=1..9
+    noise_scale = np.linspace(0.05, 2.5, T - 1)[None, :, None]
+    Z_pred = Z[:, 1:, :] + noise_scale * rng.standard_normal((E, T - 1, d))
+
+    rep_auto = audit_rollout(Z, Z_pred, n_boot=0, seed=0)
+    rep_h1 = audit_rollout(Z, Z_pred, Z_pred_1step=Z_pred[:, 0:1, :], n_boot=0, seed=0)
+    assert abs(rep_auto.rollout["mu_nom"] - rep_h1.rollout["mu_nom"]) < 1e-12
+    assert abs(rep_auto.rollout["sigma_nom"] - rep_h1.rollout["sigma_nom"]) < 1e-12
+    assert not rep_auto.has_flag("HEAVY_TAILED_SURPRISE_BASELINE")
+    assert any("h=1 only" in c for c in rep_auto.caveats)
+
+
+def test_v021_surprise_mask_and_zero_warning_empty_drift():
+    """Fix 3: surprise_mask keeps drift(h) intact; empty valid_mask[:,0] emits zero warnings."""
+    rng = np.random.default_rng(213)
+    E, T, d, H = 16, 20, 8, 6
+    Z = np.cumsum(rng.standard_normal((E, T, d)) * 0.4, axis=1)
+    Z_pred = Z[:, 1 : 1 + H, :] + 0.1 * rng.standard_normal((E, H, d))
+    scores = rng.normal(1.0, 0.2, size=(E, T - 1))
+    scores[:, :5] = 0.0  # Warmup zeros
+
+    sm = np.ones((E, T - 1), dtype=bool)
+    sm[:, :5] = False
+    rep_sm = audit_rollout(Z, Z_pred, surprise_scores=scores, surprise_mask=sm, n_boot=50, seed=0)
+    assert rep_sm.rollout["zero_fraction_nom"] == 0.0
+    assert math.isfinite(rep_sm.rollout["drift_mean"]) and rep_sm.rollout["drift_mean"] < 0.5
+
+    # Prefix-masked valid_mask[:, :5] = False must emit zero RuntimeWarnings
+    vm = np.ones((E, T), dtype=bool)
+    vm[:, :5] = False
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        rep_empty = audit_rollout(Z, Z_pred, valid_mask=vm, n_boot=50, seed=0)
+    runtime_warns = [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert len(runtime_warns) == 0
+    assert math.isnan(rep_empty.rollout["drift_mean"])
+    assert any("surprise_mask" in c for c in rep_empty.caveats)
+
+
+def test_v021_low_dof_small_e_no_error_flags():
+    """Fix 4: Healthy low-DoF continuous trajectory (r1/med ~ 0.045) fires zero [ERROR] flags."""
+    rng = np.random.default_rng(214)
+    E, T, d = 12, 16, 48
+    # Smooth 4-DoF nonlinear embedding (high f_U, 0 dead features, moderate cross-ep r1/med)
+    latent4 = np.cumsum(rng.standard_normal((E, T, 4)) * 0.25, axis=1)
+    W = rng.standard_normal((4, d))
+    Z = np.tanh(latent4 @ W) + 0.12 * rng.standard_normal((E, T, d))
+    rep = audit_rollout(Z, n_boot=0, seed=0)
+    errors = [f for f in rep.flags if f.severity == "error"]
+    assert len(errors) == 0
+
+
+def test_v021_per_transition_breakdown_and_late_horizon_divergence():
+    """Fix 5: Per-transition breakdown isolates 0->1 vs 1->2; late divergence fires warning."""
+    rng = np.random.default_rng(215)
+    E, T, d = 16, 36, 8
+    Z = np.cumsum(rng.standard_normal((E, T, d)) * 0.4, axis=1)
+
+    # 0 -> 1 spikes (detected), 1 -> 2 is silent (missed), 2 -> 0 returns
+    scores = rng.normal(0.5, 0.1, size=(E, T - 1))
+    regimes = np.zeros((E, T - 1), dtype=np.int64)
+    regimes[8:, 8:16] = 1
+    regimes[8:, 16:26] = 2
+    scores[8:, 8:16] = rng.normal(3.0, 0.15, size=(8, 8))  # 0->1 detected
+    scores[8:, 16:26] = rng.normal(0.5, 0.1, size=(8, 10))  # 1->2 silent
+    rep_tr = audit_rollout(
+        Z,
+        surprise_scores=scores,
+        regime_labels=regimes,
+        calib_episodes=np.arange(8),
+        persistence=3,
+        n_boot=0,
+        seed=0,
+    )
+    by_tr = rep_tr.rollout["detection_rate_by_transition"]
+    assert by_tr["0->1"]["detection_rate"] == 1.0
+    assert by_tr["1->2"]["detection_rate"] == 0.0
+    assert "Transitions:" in rep_tr.to_markdown()
+
+    # Late-horizon divergence: slightly better at h=1..3, worse at h=6..8, mean delta near 0
+    H = 8
+    base_err = np.full((1, H, 1), 0.25)
+    pred_err = np.linspace(0.20, 0.40, H)[None, :, None]
+    eps_dir = rng.standard_normal((E, H, d))
+    eps_dir /= np.linalg.norm(eps_dir, axis=-1, keepdims=True)
+    Z_base = Z[:, 1 : 1 + H, :] + base_err * eps_dir
+    Z_pred = Z[:, 1 : 1 + H, :] + pred_err * eps_dir
+    rep_div = audit_rollout(Z, Z_pred, Z_pred_base=Z_base, n_boot=200, seed=0)
+    assert rep_div.rollout["delta_drift_slope"] > 0.0
+    assert rep_div.has_flag("LATE_HORIZON_DIVERGENCE")
+
+
+def test_v021_underdetermined_idm_flag():
+    """Fix 6: 2*d_Z > N_train fires [INFO] IDM_UNDERDETERMINED without false ACTION_BLIND."""
+    rng = np.random.default_rng(216)
+    E, T, d, d_a = 8, 6, 40, 4  # N_train = 5 * 5 = 25 < 2 * d = 80
+    Z = rng.standard_normal((E, T, d))
+    A = rng.standard_normal((E, T - 1, d_a))
+    Z_pred = Z[:, 1:4, :] + 0.2 * rng.standard_normal((E, 3, d))
+    rep = audit_rollout(Z, Z_pred, A=A, n_boot=0, seed=0)
+    assert any(f.code == "IDM_UNDERDETERMINED" and f.severity == "info" for f in rep.flags)
+    assert not rep.has_flag("ACTION_BLIND_PREDICTOR")
 
 
 def test_validation_errors():

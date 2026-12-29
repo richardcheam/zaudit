@@ -52,6 +52,33 @@ def thin_qr_slice(U: np.ndarray, d_out: int, seed: int) -> np.ndarray:
     return U @ Q
 
 
+def _nan_percentiles_2d(arr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Column-wise [2.5, 97.5] percentiles without RuntimeWarning on all-NaN columns."""
+    H = arr.shape[1]
+    lo = np.full(H, np.nan, dtype=np.float64)
+    hi = np.full(H, np.nan, dtype=np.float64)
+    for h in range(H):
+        col = arr[:, h]
+        fin = col[np.isfinite(col)]
+        if fin.size > 0:
+            lo[h], hi[h] = np.percentile(fin, [2.5, 97.5])
+    return lo, hi
+
+
+def _nan_row_means(arr: np.ndarray) -> np.ndarray:
+    fin = np.isfinite(arr)
+    cnt = fin.sum(axis=1)
+    return np.where(cnt > 0, np.where(fin, arr, 0.0).sum(axis=1) / np.maximum(cnt, 1), np.nan)
+
+
+def _nan_ci_1d(arr: np.ndarray) -> tuple[float, float]:
+    fin = arr[np.isfinite(arr)]
+    if fin.size == 0:
+        return (float("nan"), float("nan"))
+    lo, hi = np.percentile(fin, [2.5, 97.5])
+    return (float(lo), float(hi))
+
+
 def episode_percentile_bootstrap(
     num_ep: np.ndarray,
     den_ep: np.ndarray,
@@ -75,11 +102,8 @@ def episode_percentile_bootstrap(
     num_b = np.where(c_b > 0, (w @ np.where(mask, num_ep, 0.0)) / np.maximum(c_b, 1.0), np.nan)
     den_b = np.where(c_b > 0, (w @ np.where(mask, den_ep, 0.0)) / np.maximum(c_b, 1.0), np.nan)
     drift_b = np.where(c_b > 0, num_b / (den_b + EPS), np.nan)
-    lo = np.nanpercentile(drift_b, 2.5, axis=0)
-    hi = np.nanpercentile(drift_b, 97.5, axis=0)
-    mean_b = np.nanmean(drift_b, axis=1)
-    m_lo, m_hi = np.nanpercentile(mean_b, [2.5, 97.5])
-    return lo, hi, (float(m_lo), float(m_hi))
+    lo, hi = _nan_percentiles_2d(drift_b)
+    return lo, hi, _nan_ci_1d(_nan_row_means(drift_b))
 
 
 def paired_drift_bootstrap(
@@ -89,8 +113,8 @@ def paired_drift_bootstrap(
     n_boot: int,
     seed: int,
     mask: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray, tuple[float, float]]:
-    """Paired episode-level percentile bootstrap 95% CIs for drift_a(h) - drift_b(h)."""
+) -> tuple[np.ndarray, np.ndarray, tuple[float, float], tuple[float, float], tuple[float, float]]:
+    """Paired episode-level bootstrap 95% CIs for drift_a - drift_b, mean, slope, and last h."""
     E = num_a.shape[0]
     rng = np.random.default_rng(seed)
     w = rng.multinomial(E, np.full(E, 1.0 / E), size=n_boot).astype(np.float64)
@@ -99,8 +123,9 @@ def paired_drift_bootstrap(
         d_den = w @ den + EPS
         delta_b = (w @ num_a) / d_den - (w @ num_b) / d_den
         lo, hi = np.percentile(delta_b, [2.5, 97.5], axis=0)
-        m_lo, m_hi = np.percentile(delta_b.mean(axis=1), [2.5, 97.5])
-        return lo, hi, (float(m_lo), float(m_hi))
+        mean_ci = _nan_ci_1d(delta_b.mean(axis=1))
+        slope_ci = _nan_ci_1d(delta_b[:, -1] - delta_b[:, 0])
+        return lo, hi, mean_ci, slope_ci, (float(lo[-1]), float(hi[-1]))
 
     m_f = mask.astype(np.float64)
     c_b = w @ m_f
@@ -109,10 +134,10 @@ def paired_drift_bootstrap(
     db = (w @ np.where(mask, num_b, 0.0)) / inv_c
     dd = (w @ np.where(mask, den, 0.0)) / inv_c + EPS
     delta_b = np.where(c_b > 0, da / dd - db / dd, np.nan)
-    lo = np.nanpercentile(delta_b, 2.5, axis=0)
-    hi = np.nanpercentile(delta_b, 97.5, axis=0)
-    m_lo, m_hi = np.nanpercentile(np.nanmean(delta_b, axis=1), [2.5, 97.5])
-    return lo, hi, (float(m_lo), float(m_hi))
+    lo, hi = _nan_percentiles_2d(delta_b)
+    mean_ci = _nan_ci_1d(_nan_row_means(delta_b))
+    slope_ci = _nan_ci_1d(delta_b[:, -1] - delta_b[:, 0])
+    return lo, hi, mean_ci, slope_ci, (float(lo[-1]), float(hi[-1]))
 
 
 def cluster_mean_ci(values: np.ndarray, n_boot: int, seed: int) -> list[float] | None:

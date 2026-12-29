@@ -100,8 +100,16 @@ class AuditReport:
         if self.rollout:
             lines.extend(["", "## Rollout", "| Metric | Value |", "| --- | --- |"])
             for k, v in self.rollout.items():
-                if not isinstance(v, (list, np.ndarray)):
+                if not isinstance(v, (dict, list, np.ndarray)):
                     lines.append(f"| `{k}` | {_fmt(v)} |")
+            by_tr = self.rollout.get("detection_rate_by_transition")
+            if isinstance(by_tr, dict) and len(by_tr) >= 2:
+                parts = [
+                    f"`{k}`: det={_fmt(v['detection_rate'])}, delay={_fmt(v['mean_delay'])} "
+                    f"(n={v['n']})"
+                    for k, v in by_tr.items()
+                ]
+                lines.append("- **Transitions:** " + " · ".join(parts))
         if self.counterfactual:
             lines.extend(["", "## Counterfactual (Tier B)"])
             for sec, m in self.counterfactual.items():

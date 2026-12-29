@@ -258,8 +258,14 @@ def _audit_single_space(
     elif f_U < 0.50:
         flags.append(Flag("DEGRADED", "warning", f"[{label}] f_U={f_U:.4g} in [0.05, 0.50)."))
     if np.isfinite(two_nn_ratio) and two_nn_ratio < 0.25 and erank >= 4.0:
-        sev = "info" if (np.isfinite(r1_med) and r1_med >= 0.10) else "error"
-        note = " (low-DoF manifold expected when r1/med >= 0.10)" if sev == "info" else ""
+        is_healthy_low_dof = (
+            f_U > 0.80
+            and prof["dead_feature_fraction"] == 0.0
+            and np.isfinite(r1_med)
+            and r1_med >= 0.04
+        ) or (np.isfinite(r1_med) and r1_med >= 0.10)
+        sev = "info" if is_healthy_low_dof else "error"
+        note = " (low-DoF continuous manifold expected)" if sev == "info" else ""
         flags.append(
             Flag(
                 "NONLINEAR_MODE_COLLAPSE",
@@ -273,10 +279,11 @@ def _audit_single_space(
         and r1_med < CLUSTER_COLLAPSE_THRESHOLD
         and erank >= 4.0
     ):
+        c_sev = "error" if r1_med < 0.02 else "warning"
         flags.append(
             Flag(
                 "CLUSTER_COLLAPSE",
-                "error",
+                c_sev,
                 f"[{label}] r1_to_median_dist={r1_med:.4f} < {CLUSTER_COLLAPSE_THRESHOLD}.",
             )
         )

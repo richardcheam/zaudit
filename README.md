@@ -58,6 +58,8 @@ Verified on ungated public Hugging Face checkpoints via [`examples/public_bench/
 | `quentinll/lewm-pusht` (clean, `E=32, H=8`) | 0.983 | 0.588 | 0.571 | 49.5 | 0.471 | **0.320** | **140.0×** | None |
 | `quentinll/lewm-pusht` (action-shuffled) | 0.983 | 0.588 | 0.571 | 49.5 | 0.471 | **1.078** | **14.6×** | `WORSE_THAN_COPY`, `REGRESSION_VS_BASE` |
 
+*Note: On `lewm_pusht_clean` (`E=32, H=8`), the observational `[z_t, z_{t+1}]` Ridge IDM probe is underdetermined (`2d > N_train`, reporting `IDM R² = -21.38 / -23.92`, flagged `IDM_UNDERDETERMINED`); dynamics are validated via open-loop `drift` (`0.320 → 1.078`) and within-model `r_disc` (`140.0× → 14.6×`).*
+
 ## Two-Tier Architecture
 
 - **Tier A — Zero-Friction Geometry & Rollouts (`audit_embeddings`, `audit_rollout`):** Runs on standard cached arrays (`H`, `Z`, `Z_pred`, optional `A`, `Z_pred_base`, `surprise_scores`, `regime_labels`) with dense `[E, T, d]` + `valid_mask` or ragged `Sequence[ArrayLike]` episodes, paired baseline drift deltas (`Z_pred_base`), and `surprise_scale` in `{"std", "mad", "quantile"}`.
