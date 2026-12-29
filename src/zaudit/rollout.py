@@ -11,7 +11,7 @@ from ._utils import EPS, episode_percentile_bootstrap, to_float64
 from .audit import AuditReport, Flag
 from .geometry import GEOMETRY_CAVEATS, _audit_single_space, _transmission_f_tr
 
-RIDGE_ALPHAS = (1e-3, 1e-1, 1e1, 1e3)
+RIDGE_ALPHAS = (1e-3, 1e-1, 1e1, 1e3, 1e5, 1e6)
 
 
 def _fit_ridge_gcv(
@@ -63,7 +63,7 @@ def _switch_calibration(
         reg_arr = to_float64(regime_labels, "regime_labels", ndim=2)
         if reg_arr.shape != scores.shape:
             raise ValueError(f"regime_labels shape {reg_arr.shape} != scores shape {scores.shape}")
-        regimes = (reg_arr > 0.5).astype(np.int64)
+        regimes = np.rint(reg_arr).astype(np.int64)
     else:
         regimes = np.zeros((E, T_s), dtype=np.int64)
 
@@ -103,7 +103,7 @@ def _switch_calibration(
             )
 
     s_eval, r_eval = (scores[ev] - center) / (scale + EPS), regimes[ev]
-    nom_vals, shift_vals = s_eval[r_eval == 0], s_eval[r_eval == 1]
+    nom_vals, shift_vals = s_eval[r_eval == 0], s_eval[r_eval != 0]
     fpr = float(np.mean(nom_vals >= tau_wake)) if nom_vals.size > 0 else float("nan")
 
     flags: list[Flag] = []
@@ -143,24 +143,39 @@ def _switch_calibration(
 
     if nom_vals.size > 0 and shift_vals.size > 0:
         flat_s, flat_r = s_eval.ravel(), r_eval.ravel()
-        pos = flat_r == 1
+        pos = flat_r != 0
         n_pos, n_neg = int(np.sum(pos)), int(flat_r.size - int(np.sum(pos)))
         u_stat = float(np.sum(stats.rankdata(flat_s)[pos]) - n_pos * (n_pos + 1) / 2.0)
         out["switch_auroc"] = float(u_stat / (n_pos * n_neg))
 
         delays: list[int] = []
-        n_onsets, p_len = 0, max(1, int(persistence))
+        n_onsets, n_ret, n_rec, p_len = 0, 0, 0, max(1, int(persistence))
         for ep_s, ep_r in zip(s_eval, r_eval, strict=True):
-            for t0 in np.flatnonzero((ep_r[1:] == 1) & (ep_r[:-1] == 0)) + 1:
+            # Shift onsets: t=0 if already shifted, or any transition into a new non-zero regime
+            onsets: list[int] = []
+            if ep_r[0] != 0:
+                onsets.append(0)
+            onsets.extend((np.flatnonzero((ep_r[1:] != 0) & (ep_r[1:] != ep_r[:-1])) + 1).tolist())
+            for t0 in onsets:
                 n_onsets += 1
                 for t in range(int(t0), T_s - p_len + 1):
                     if np.all(ep_s[t : t + p_len] >= tau_switch):
                         delays.append(int(t + p_len - 1 - t0))
                         break
+            # Return-to-nominal transitions (k != 0 -> 0)
+            for t0 in (np.flatnonzero((ep_r[1:] == 0) & (ep_r[:-1] != 0)) + 1).tolist():
+                n_ret += 1
+                end = min(T_s, int(t0) + p_len)
+                if np.any(ep_s[int(t0) : end] < tau_wake):
+                    n_rec += 1
+        out["n_regime_transitions"] = n_onsets
         out["detection_rate"] = float(len(delays) / n_onsets) if n_onsets > 0 else float("nan")
         out["mean_detection_delay"] = float(np.mean(delays)) if delays else float("nan")
+        if n_ret > 0:
+            out["n_return_to_nominal"] = n_ret
+            out["recovery_rate"] = float(n_rec / n_ret)
 
-    sw_eps = np.flatnonzero(np.any(r_eval == 1, axis=1))
+    sw_eps = np.flatnonzero(np.any(r_eval != 0, axis=1))
     ex_idx = int(sw_eps[0]) if sw_eps.size > 0 else 0
     curves = {
         "surprise_nominal": nom_vals[: min(nom_vals.size, 2048)],
@@ -201,8 +216,9 @@ def audit_rollout(
         raise ValueError(f"Z must have T >= 2 timesteps, got shape {Z_arr.shape}")
 
     Z_flat = Z_arr.reshape(E * T, d_Z)
+    ep_ids = np.repeat(np.arange(E, dtype=np.int64), T)
     prof_Z, geom_Z, flags, curves_Z = _audit_single_space(
-        Z_flat, "Z", gamma=1.0, k_nn=10, max_knn_samples=4096, seed=seed
+        Z_flat, "Z", gamma=1.0, k_nn=10, max_knn_samples=4096, seed=seed, episode_ids=ep_ids
     )
     report = AuditReport(
         profile={"Z": prof_Z},
@@ -218,7 +234,7 @@ def audit_rollout(
             raise ValueError(f"H shape {H_arr.shape[:2]} must match Z shape {(E, T)}")
         H_flat = H_arr.reshape(E * T, H_arr.shape[2])
         prof_H, geom_H, flags_H, curves_H = _audit_single_space(
-            H_flat, "H", gamma=1.0, k_nn=10, max_knn_samples=4096, seed=seed
+            H_flat, "H", gamma=1.0, k_nn=10, max_knn_samples=4096, seed=seed, episode_ids=ep_ids
         )
         report.profile["H"], report.geometry["H"] = prof_H, geom_H
         report.geometry["F_tr"] = _transmission_f_tr(
@@ -313,6 +329,11 @@ def audit_rollout(
             dZ[va].reshape(-1, d_Z),
         )
         report.rollout["action_mse_gain"] = float(1.0 - mse_za / (mse_z + EPS))
+        if r2_real < 0.0:
+            report.caveats.append(
+                "Ridge IDM probe is underdetermined (r2_idm_real < 0); prefer r_act_median / "
+                "r_act_exceedance via Z_pred_action_swap for action-sensitivity checks."
+            )
         report.caveats.append(
             "Observational Ridge probes can be confounded by state–action inertia in passive "
             "rollouts."

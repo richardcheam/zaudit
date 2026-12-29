@@ -36,10 +36,10 @@ plot_audit(report, save_path="xray.png")  # requires zaudit[viz]
 **CLI** (auto-detects 2D embeddings vs. 3D rollouts from any `.npz` dump):
 
 ```bash
-zaudit audit path/to/dump.npz --json report.json --plot xray.png
+zaudit audit path/to/dump.npz --surprise-scale mad --persistence 1 --json report.json --plot xray.png
 ```
 
-PyTorch and JAX tensors are accepted transparently via duck-typing without importing either library.
+PyTorch and JAX tensors are accepted directly via duck-typing (`.detach().cpu().numpy()` / `np.asarray`)—no manual conversion or library import required.
 
 ## Checkpoint X-Ray
 
@@ -61,7 +61,8 @@ PyTorch and JAX tensors are accepted transparently via duck-typing without impor
 - **TwoNN vs. discrete clusters:** Cosine `TwoNN` is locally scale-invariant and can stay high on tight isotropic $d$-D Gaussian blobs around discrete modes; `zaudit` pairs `two_nn_to_erank` (`NONLINEAR_MODE_COLLAPSE`) with `r1_to_median_dist` (`CLUSTER_COLLAPSE < 0.05`, calibrated for 0% FP on isotropic Gaussians).
 - **Observational probes:** Episode-split Ridge IDM probes can be confounded by state–action inertia in passive rollouts.
 - **Within-model surprise:** Counterfactual surprise ratios (`r_disc`, `r_act`) are strictly within-model; never compare raw magnitudes across architectures. For heavy-tailed nominal streams with transient spikes, pass `surprise_scale="mad"` (CLI `--surprise-scale mad`) to use robust median/MAD calibration with automatic IQR/std fallback.
-- **Gaussianity auto-gate:** Gaussian KL (`kl_full`, `kl_diag`, `kl_gap`) is marked `informational_only` on unit-norm, non-negative, or sparse spaces and thin-QR sliced (`sliced=True`) when $N < 2d$.
+- **Gaussianity auto-gate:** Gaussian KL (`kl_full`, `kl_diag`, `kl_gap`) is marked `informational_only` on unit-norm, constant-norm (LayerNorm/RMSNorm $\sqrt{d}$ spheres), non-negative, sparse, or small-sample ($N < 5d$) spaces, and thin-QR sliced (`sliced=True`) when $N < 2d$.
+- **Trajectory-aware geometry & multi-regime switches:** `audit_rollout` computes cosine kNN cross-episode (preventing temporal-neighbor false `CLUSTER_COLLAPSE`), downgrades `NONLINEAR_MODE_COLLAPSE` to `info` on spread-out low-DoF manifolds (`r1_to_median_dist >= 0.10`), and supports integer multi-phase `regime_labels` (`0 = nominal`, `1, 2, ... = shifted`), `t = 0` shift onsets, and return-to-nominal `recovery_rate`.
 - **Tier A freeze (v0.1.0):** Simulator-backed counterfactual branching, task oracles, CEM-stage probes, UMAP/t-SNE scatter plots, BCa bootstrap, and HTML dashboards are intentionally out of scope for v0.1.0.
 
 ## Provenance

@@ -29,6 +29,8 @@ def profile_geometry(U: Any) -> dict[str, Any]:
     norm_mean, norm_std = float(np.mean(norms)), float(np.std(norms))
     norm_cv = float(norm_std / (norm_mean + EPS))
     is_nonnegative = bool(np.min(arr) >= -1e-6)
+    is_unit_norm = bool((norm_cv < 1e-3) and (abs(norm_mean - 1.0) < 1e-2))
+    is_constant_norm = bool((norm_cv < 1e-2) and (norm_mean > 1e-6))
     dead = (
         float(np.mean(np.max(arr, axis=0) <= 0.0))
         if is_nonnegative
@@ -41,7 +43,8 @@ def profile_geometry(U: Any) -> dict[str, Any]:
         "norm_std": norm_std,
         "norm_cv": norm_cv,
         "zero_norm_fraction": float(np.mean(norms <= EPS)),
-        "is_unit_norm": bool((norm_cv < 1e-3) and (abs(norm_mean - 1.0) < 1e-2)),
+        "is_unit_norm": is_unit_norm,
+        "is_constant_norm": is_constant_norm,
         "is_nonnegative": is_nonnegative,
         "active_fraction": float(np.mean(np.abs(arr) > 1e-6)),
         "dead_feature_fraction": dead,
@@ -79,9 +82,18 @@ def _alpha_req(pos: np.ndarray) -> float:
 
 
 def _cosine_knn_metrics(
-    U: np.ndarray, norms: np.ndarray, k_nn: int, max_knn_samples: int, seed: int
+    U: np.ndarray,
+    norms: np.ndarray,
+    k_nn: int,
+    max_knn_samples: int,
+    seed: int,
+    episode_ids: np.ndarray | None = None,
 ) -> tuple[float, float, float, np.ndarray]:
-    """Chunked exact cosine kNN for TwoNN ID, r1_to_median_dist, and hubness skewness."""
+    """Chunked exact cosine kNN for TwoNN ID, r1_to_median_dist, and hubness skewness.
+
+    When `episode_ids` is provided with >= 2 distinct episodes, same-episode neighbors are
+    excluded so smooth trajectory temporal autocorrelation cannot trigger false cluster collapse.
+    """
     nonzero = np.flatnonzero(norms > EPS)
     if nonzero.size < 3:
         return float("nan"), float("nan"), float("nan"), np.zeros(0, dtype=np.int64)
@@ -92,15 +104,26 @@ def _cosine_knn_metrics(
         else nonzero
     )
     X = U[sel] / norms[sel, None]
-    M, k_eff = X.shape[0], min(max(2, k_nn), X.shape[0] - 1)
+    M = X.shape[0]
+    ep_sel = episode_ids[sel] if episode_ids is not None else None
+    use_cross_ep = ep_sel is not None and np.unique(ep_sel).size >= 2
+    max_other = int(M - np.max(np.bincount(ep_sel - ep_sel.min()))) if use_cross_ep else M - 1
+    if max_other < 2:
+        use_cross_ep = False
+        max_other = M - 1
+
+    k_eff = min(max(2, k_nn), max_other)
     r1, r2 = np.empty(M, dtype=np.float64), np.empty(M, dtype=np.float64)
     nk = np.zeros(M, dtype=np.int64)
 
     for i0 in range(0, M, 512):
         i1 = min(i0 + 512, M)
         dist = np.clip(1.0 - X[i0:i1] @ X.T, 0.0, 2.0)
-        rows = np.arange(i1 - i0)
-        dist[rows, i0 + rows] = np.inf
+        if use_cross_ep:
+            dist[ep_sel[i0:i1, None] == ep_sel[None, :]] = np.inf
+        else:
+            rows = np.arange(i1 - i0)
+            dist[rows, i0 + rows] = np.inf
         top_idx = np.argpartition(dist, k_eff - 1, axis=1)[:, :k_eff]
         top_d = np.take_along_axis(dist, top_idx, axis=1)
         s_d = np.sort(top_d, axis=1)
@@ -113,11 +136,14 @@ def _cosine_knn_metrics(
         nk += np.bincount(knn_idx.ravel(), minlength=M)
 
     n_pairs = M * (M - 1) // 2
-    if n_pairs <= 50_000:
+    if n_pairs <= 50_000 and not use_cross_ep:
         med_cos = float(np.median(np.clip(1.0 - X @ X.T, 0.0, 2.0)[np.triu_indices(M, k=1)]))
     else:
         p_i = rng.integers(0, M, size=50_000)
         p_j = (p_i + rng.integers(1, M, size=50_000)) % M
+        if use_cross_ep:
+            keep = ep_sel[p_i] != ep_sel[p_j]
+            p_i, p_j = p_i[keep], p_j[keep]
         med_cos = float(np.median(np.clip(1.0 - np.sum(X[p_i] * X[p_j], axis=1), 0.0, 2.0)))
     r1_to_med = float(np.median(r1) / (med_cos + EPS))
 
@@ -156,7 +182,12 @@ def _gaussian_kl(U: np.ndarray, prof: dict[str, Any], seed: int) -> dict[str, An
         "kl_gap": float(kl_full - kl_diag),
         "sliced": sliced,
         "gaussianity_informational_only": bool(
-            prof["is_unit_norm"] or prof["is_nonnegative"] or prof["active_fraction"] < 0.85
+            prof["is_unit_norm"]
+            or prof["is_constant_norm"]
+            or prof["is_nonnegative"]
+            or prof["active_fraction"] < 0.85
+            or sliced
+            or N < 5 * d
         ),
     }
 
@@ -174,7 +205,14 @@ def _transmission_f_tr(H_c: np.ndarray, Z_c: np.ndarray, gamma: float, rho: floa
 
 
 def _audit_single_space(
-    U: np.ndarray, label: str, *, gamma: float, k_nn: int, max_knn_samples: int, seed: int
+    U: np.ndarray,
+    label: str,
+    *,
+    gamma: float,
+    k_nn: int,
+    max_knn_samples: int,
+    seed: int,
+    episode_ids: np.ndarray | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], list[Flag], dict[str, np.ndarray]]:
     N, d_U = U.shape
     if N < 2:
@@ -202,7 +240,9 @@ def _audit_single_space(
             _alpha_req(pos),
         )
 
-    two_nn, r1_med, hub_skew, nk = _cosine_knn_metrics(U, norms, k_nn, max_knn_samples, seed)
+    two_nn, r1_med, hub_skew, nk = _cosine_knn_metrics(
+        U, norms, k_nn, max_knn_samples, seed, episode_ids=episode_ids
+    )
     two_nn_ratio = (
         float(two_nn / erank)
         if np.isfinite(two_nn) and np.isfinite(erank) and erank > EPS
@@ -218,11 +258,13 @@ def _audit_single_space(
     elif f_U < 0.50:
         flags.append(Flag("DEGRADED", "warning", f"[{label}] f_U={f_U:.4g} in [0.05, 0.50)."))
     if np.isfinite(two_nn_ratio) and two_nn_ratio < 0.25 and erank >= 4.0:
+        sev = "info" if (np.isfinite(r1_med) and r1_med >= 0.10) else "error"
+        note = " (low-DoF manifold expected when r1/med >= 0.10)" if sev == "info" else ""
         flags.append(
             Flag(
                 "NONLINEAR_MODE_COLLAPSE",
-                "error",
-                f"[{label}] two_nn_to_erank={two_nn_ratio:.3f} < 0.25.",
+                sev,
+                f"[{label}] two_nn_to_erank={two_nn_ratio:.3f} < 0.25{note}.",
             )
         )
     if (

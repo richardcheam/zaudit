@@ -74,7 +74,9 @@ def test_kill_3a_manifold_simplex_mode_collapse():
     assert gH["F_exc"] > 0.85
     assert gH["erank"] > 12.0
     assert gH["two_nn_to_erank"] < 0.25
+    assert gH["r1_to_median_dist"] < 0.05
     assert report.has_flag("NONLINEAR_MODE_COLLAPSE")
+    assert any(f.code == "NONLINEAR_MODE_COLLAPSE" and f.severity == "error" for f in report.flags)
 
 
 def test_kill_3b_isotropic_cluster_simplex_collapse():

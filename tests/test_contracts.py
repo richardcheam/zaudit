@@ -176,6 +176,12 @@ def test_determinism_and_cli_smoke(tmp_path, capsys):
                 "20",
                 "--surprise-scale",
                 "mad",
+                "--tau-wake",
+                "2.5",
+                "--tau-switch",
+                "3.5",
+                "--persistence",
+                "1",
             ]
         )
         == 0
@@ -184,6 +190,9 @@ def test_determinism_and_cli_smoke(tmp_path, capsys):
     assert "drift_mean" in parsed["rollout"]
     assert parsed["rollout"]["surprise_scale_requested"] == "mad"
     assert parsed["rollout"]["surprise_scale_used"] == "mad"
+    assert parsed["rollout"]["persistence"] == 1
+    assert parsed["rollout"]["tau_wake"] == 2.5
+    assert parsed["rollout"]["tau_switch"] == 3.5
 
 
 def test_zero_mad_fallbacks_and_invalid_surprise_scale():
@@ -213,6 +222,78 @@ def test_zero_mad_fallbacks_and_invalid_surprise_scale():
     # Case C: invalid surprise_scale raises ValueError
     with pytest.raises(ValueError, match="surprise_scale"):
         audit_rollout(Z, surprise_scores=scores_const, surprise_scale="bad", n_boot=0)  # type: ignore[arg-type]
+
+
+def test_cross_episode_knn_and_layernorm_autogate():
+    """Smooth trajectories avoid false CLUSTER_COLLAPSE; LayerNorm sqrt(d) sphere auto-gates KL."""
+    rng = np.random.default_rng(205)
+    # 1. Smooth multi-episode random walk: tiny within-episode steps, distinct episodes
+    E, T, d = 24, 15, 16
+    Z = np.zeros((E, T, d), dtype=np.float64)
+    Z[:, 0] = rng.standard_normal((E, d))
+    for t in range(T - 1):
+        Z[:, t + 1] = Z[:, t] + 0.01 * rng.standard_normal((E, d))
+    rep_roll = audit_rollout(Z, n_boot=0, seed=0)
+    assert rep_roll.geometry["Z"]["r1_to_median_dist"] > 0.15
+    assert not rep_roll.has_flag("CLUSTER_COLLAPSE")
+
+    # 2. LayerNorm constant-radius sphere (norm = sqrt(d), not 1.0) auto-gates Gaussian KL
+    raw = rng.standard_normal((512, 32)) * 0.1 + 1.0
+    ln = raw / np.linalg.norm(raw, axis=1, keepdims=True) * math.sqrt(32.0)
+    rep_ln = audit_embeddings(ln, seed=0)
+    assert rep_ln.profile["H"]["is_constant_norm"] is True
+    assert rep_ln.profile["H"]["is_unit_norm"] is False
+    assert rep_ln.geometry["H"]["gaussianity_informational_only"] is True
+    assert not rep_ln.has_flag("CORRELATED_COLLAPSE")
+
+
+def test_multiregime_integer_switches_and_t0_onset():
+    """Integer regime_labels (0 -> 1 -> 2 -> 0) and t0=0 onsets are scored cleanly."""
+    rng = np.random.default_rng(206)
+    E, T, d = 16, 40, 8
+    Z = rng.standard_normal((E, T, d))
+
+    # Multi-phase 0 -> 1 -> 2 -> 0 on held-out episodes (8..15)
+    scores = rng.normal(0.5, 0.15, size=(E, T - 1))
+    regimes = np.zeros((E, T - 1), dtype=np.int64)
+    regimes[8:, 10:18] = 1
+    regimes[8:, 18:28] = 2
+    scores[8:, 10:28] = rng.normal(3.0, 0.2, size=(8, 18))
+    rep = audit_rollout(
+        Z,
+        surprise_scores=scores,
+        regime_labels=regimes,
+        calib_episodes=np.arange(8),
+        tau_wake=2.0,
+        tau_switch=4.0,
+        persistence=3,
+        n_boot=0,
+        seed=0,
+    )
+    r = rep.rollout
+    assert r["n_regime_transitions"] == 16  # 8 episodes * (0->1 and 1->2)
+    assert r["detection_rate"] == 1.0
+    assert r["n_return_to_nominal"] == 8
+    assert r["recovery_rate"] == 1.0
+    assert r["switch_auroc"] > 0.99
+
+    # t0 = 0 shift onset (impulse at step 0 with persistence=1)
+    scores0 = rng.normal(0.5, 0.15, size=(E, T - 1))
+    reg0 = np.zeros((E, T - 1), dtype=np.int64)
+    reg0[8:, 0] = 1
+    scores0[8:, 0] = 5.0
+    rep0 = audit_rollout(
+        Z,
+        surprise_scores=scores0,
+        regime_labels=reg0,
+        calib_episodes=np.arange(8),
+        persistence=1,
+        n_boot=0,
+        seed=0,
+    )
+    assert rep0.rollout["n_regime_transitions"] == 8
+    assert rep0.rollout["detection_rate"] == 1.0
+    assert rep0.rollout["mean_detection_delay"] == 0.0
 
 
 def test_validation_errors():

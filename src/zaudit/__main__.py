@@ -15,7 +15,13 @@ from .viz import plot_audit
 
 
 def _audit_npz(
-    path: Path, n_boot: int = 200, seed: int = 0, surprise_scale: str = "std"
+    path: Path,
+    n_boot: int = 200,
+    seed: int = 0,
+    surprise_scale: str = "std",
+    tau_wake: float = 2.0,
+    tau_switch: float = 4.0,
+    persistence: int = 3,
 ) -> AuditReport:
     with np.load(path, allow_pickle=False) as data:
         keys = set(data.files)
@@ -36,6 +42,9 @@ def _audit_npz(
             return audit_rollout(
                 data["Z"],
                 data["Z_pred"] if "Z_pred" in keys else None,
+                tau_wake=tau_wake,
+                tau_switch=tau_switch,
+                persistence=persistence,
                 surprise_scale=surprise_scale,  # type: ignore[arg-type]
                 n_boot=n_boot,
                 seed=seed,
@@ -71,26 +80,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="std",
         help="Surprise calibration scale ('std' or robust 'mad').",
     )
+    p.add_argument("--tau-wake", type=float, default=2.0, help="Nominal FPR wake threshold.")
+    p.add_argument("--tau-switch", type=float, default=4.0, help="Switch detection threshold.")
+    p.add_argument("--persistence", type=int, default=3, help="Consecutive steps above tau-switch.")
     p.add_argument("--seed", type=int, default=0, help="Deterministic RNG seed.")
     args = parser.parse_args(argv)
 
-    report = _audit_npz(
-        args.path, n_boot=args.n_boot, seed=args.seed, surprise_scale=args.surprise_scale
-    )
+    kw = {
+        "n_boot": args.n_boot,
+        "seed": args.seed,
+        "surprise_scale": args.surprise_scale,
+        "tau_wake": args.tau_wake,
+        "tau_switch": args.tau_switch,
+        "persistence": args.persistence,
+    }
+    report = _audit_npz(args.path, **kw)
     print(report.to_markdown())
     if args.json is not None:
         report.to_json(args.json)
     if args.plot is not None:
-        comp = (
-            _audit_npz(
-                args.compare,
-                n_boot=args.n_boot,
-                seed=args.seed,
-                surprise_scale=args.surprise_scale,
-            )
-            if args.compare
-            else None
-        )
+        comp = _audit_npz(args.compare, **kw) if args.compare else None
         labels = (
             (args.path.stem, args.compare.stem) if args.compare else (args.path.stem, "Compare")
         )
