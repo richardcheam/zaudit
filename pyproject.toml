@@ -43,11 +43,18 @@ zaudit = "zaudit.__main__:main"
 [project.urls]
 Homepage = "https://github.com/richardcheam/zaudit"
 Repository = "https://github.com/richardcheam/zaudit"
+Documentation = "https://richardcheam.github.io/zaudit/"
 
 [dependency-groups]
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
+]
+docs = [
+    "sphinx>=8.0",
+    "furo>=2024.8",
+    "myst-parser>=4.0",
+    "sphinx-copybutton>=0.5",
 ]
 
 [tool.hatch.build.targets.wheel]

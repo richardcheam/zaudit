@@ -8,3 +8,4 @@ dist/
 build/
 .DS_Store
 examples/public_bench/.cache/
+docs/_build/
