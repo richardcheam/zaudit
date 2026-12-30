@@ -61,8 +61,8 @@ zaudit audit dump.npz --compare other.npz --surprise-scale quantile --plot xray.
 Each 2×2 Checkpoint X-Ray pairs four orthogonal views (here overlaying `quentinll/lewm-pusht` clean vs. action-shuffled rollouts):
 
 1. **Top-left — Eigenspectrum:** Log–log centered covariance eigenvalues for backbone $H$ (dashed) and projector $Z$ (solid), annotated with `erank`, `PR`, `NESum`, power-law slope $\alpha_{\text{ReQ}}$, and active guard badges (`sliced`, `informational_only`, `numerical_floor`).
-2. **Top-right — Norms, Hubness & Intrinsic Dim:** Embedding norm density alongside `TwoNN/erank`, nearest-to-median cosine distance ratio `r1/med`, and `dead_feature_fraction`.
-3. **Bottom-left — Rollout Drift(h):** Persistence-normalized open-loop drift with episode-level 95% bootstrap ribbons against the `1.0` copy-last-state baseline and Ridge IDM $R^2$ summary.
+2. **Top-right — Norms, Hubness & Intrinsic Dim:** Embedding norm density alongside $\text{TwoNN}/\text{erank}$, nearest-to-median cosine distance ratio `r1_to_median_dist`, and `dead_feature_fraction`.
+3. **Bottom-left — Rollout $\operatorname{drift}(h)$:** Persistence-normalized open-loop drift with episode-level 95% bootstrap ribbons against the $1.0$ copy-last-state baseline and Ridge IDM $R^2$ summary.
 4. **Bottom-right — Surprise Calibration:** Standardized held-out surprise $s_t$ with $\tau_{\text{wake}}$ / $\tau_{\text{switch}}$ thresholds, within-model `r_disc_exceedance`, and `nominal_fpr_wake`.
 
 ```{toctree}

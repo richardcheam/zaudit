@@ -10,8 +10,8 @@ Every flag emitted by `zaudit v0.2.1` across `geometry.py`, `rollout.py`, and `c
 | --- | --- | --- | --- |
 | `COLLAPSED` | `geometry` | $f_U < 0.05$ | Gates spectral ranks to `NaN` if $f_U < 10^{-6}$; inspect shared-mean / variance collapse |
 | `CORRELATED_COLLAPSE` | `geometry` | `kl_gap > 0.5` | Suppressed when `gaussianity_informational_only` (`is_unit_norm`, `is_constant_norm`, `is_nonnegative`, sparse, `sliced`, or $N < 5d$) |
-| `NONLINEAR_MODE_COLLAPSE` | `geometry` | `two_nn_to_erank < 0.25` and `erank >= 4.0` (when not continuous low-DoF) | Downgraded to `[INFO]` when `r1_to_median_dist >= 0.10` or (`f_U > 0.80`, `dead == 0`, `r1_to_median_dist >= 0.04`) |
-| `CLUSTER_COLLAPSE` | `geometry` | `r1_to_median_dist < 0.02` and `erank >= 4.0` | Cross-episode kNN in `audit_rollout` removes temporal-neighbor artifacts; `[0.02, 0.05)` emits `[WARNING]` |
+| `NONLINEAR_MODE_COLLAPSE` | `geometry` | `two_nn_to_erank < 0.25` and `erank >= 4.0` (when not continuous low-DoF) | Downgraded to `[INFO]` when `r1_to_median_dist >= 0.10` or ($f_U > 0.80$, `dead_feature_fraction == 0`, `r1_to_median_dist >= 0.04`) |
+| `CLUSTER_COLLAPSE` | `geometry` | `r1_to_median_dist < 0.02` and `erank >= 4.0` | Cross-episode kNN in `audit_rollout` removes temporal-neighbor artifacts; $[0.02, 0.05)$ emits `[WARNING]` |
 | `WORSE_THAN_COPY` | `rollout` | $\max_h \operatorname{drift}(h) \ge 1.0$ | Predictor loses to trivial copy-last-state persistence baseline |
 | `REGRESSION_VS_BASE` | `rollout` | Paired 95% CI lower bound of `delta_drift_mean` $> 0$ | Statistically worse open-loop drift than `Z_pred_base` |
 | `ACTION_BLIND_PREDICTOR` | `rollout` | `r2_idm_real >= 0.3` and `r2_idm_real - r2_idm_pred >= 0.25` | Disarmed when `r2_idm_real < 0` (`IDM_UNDERDETERMINED`) |
@@ -41,7 +41,7 @@ Every flag emitted by `zaudit v0.2.1` across `geometry.py`, `rollout.py`, and `c
 
 | Flag | Module | Exact Trigger Condition | Meaning |
 | --- | --- | --- | --- |
-| `NONLINEAR_MODE_COLLAPSE` | `geometry` | `two_nn_to_erank < 0.25` on continuous low-DoF manifold (`r1/med >= 0.04`, `f_U > 0.80`, `dead == 0`, or `r1/med >= 0.10`) | Informational note: true physical manifold DoF is lower than ambient `erank` |
+| `NONLINEAR_MODE_COLLAPSE` | `geometry` | `two_nn_to_erank < 0.25` on continuous low-DoF manifold ($\text{r1/med} \ge 0.04$, $f_U > 0.80$, `dead_feature_fraction == 0`, or $\text{r1/med} \ge 0.10$) | Informational note: true physical manifold DoF is lower than ambient `erank` |
 | `IDM_UNDERDETERMINED` | `rollout` | $2 d_Z > N_{\text{train}}$ or `r2_idm_real < 0` | Ridge IDM probe is underdetermined; rely on `r_act` via `Z_pred_action_swap` |
 
 ---
@@ -50,7 +50,7 @@ Every flag emitted by `zaudit v0.2.1` across `geometry.py`, `rollout.py`, and `c
 
 Reproduced from `examples/public_bench/CALIBRATION_REPORT.md` using `examples/public_bench/run_all.py` on ungated public Hugging Face checkpoints (strict `< 500 MB` per-artifact download cap, zero training, zero simulators):
 
-| Benchmark | Checkpoint (`rev`) | `f_U` | `F_exc` | `F_tr` | `erank` | `α_req` | `TwoNN` | `r1/med` | `hub_skew` | `drift` | `r_disc` | `IDM R² (r/p)` | Flags |
+| Benchmark | Checkpoint (`rev`) | $f_U$ | $F_{\text{exc}}$ | $F_{\text{tr}}$ | `erank` | $\alpha_{\text{ReQ}}$ | `TwoNN` | `r1/med` | `hub_skew` | $\operatorname{drift}$ | $R_{\text{disc}}$ | IDM $R^2$ (r/p) | Flags |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | `dinov2_small` | `facebook/dinov2-small` (`ed25f3a31f01`) | 0.869 | 0.550 | — | 79.984 | 1.624 | 10.633 | 0.279 | 1.664 | — | — | — / — | `info:NONLINEAR_MODE_COLLAPSE` |
 | `dinov2_small_degraded_offset` | `facebook/dinov2-small (offset collapse)` (`ed25f3a31f01`) | 0.000 | 0.000 | — | NaN | NaN | 10.656 | 0.283 | 1.652 | — | — | — / — | `error:COLLAPSED` |
@@ -61,4 +61,4 @@ Reproduced from `examples/public_bench/CALIBRATION_REPORT.md` using `examples/pu
 | `lewm_pusht_clean` | `quentinll/lewm-pusht (official 18M, clean)` (`22b330c28c27`) | 0.983 | 0.588 | 0.571 | 49.485 | 6.152 | 8.888 | 0.471 | 0.292 | **0.320** | **140.042** | -21.377 / -23.920 | `info:NONLINEAR_MODE_COLLAPSE` |
 | `lewm_pusht_action_shuffled` | `quentinll/lewm-pusht (action-shuffled degradation)` (`22b330c28c27`) | 0.983 | 0.588 | 0.571 | 49.485 | 6.152 | 8.888 | 0.471 | 0.292 | **1.078** | **14.628** | -21.377 / -40.373 | `info:NONLINEAR_MODE_COLLAPSE`, `error:WORSE_THAN_COPY`, `error:REGRESSION_VS_BASE` |
 
-*Note: On `lewm_pusht_clean` (`E=32, H=8`), the observational `[z_t, z_{t+1}]` Ridge IDM probe is underdetermined (`2d > N_train`, flagged `IDM_UNDERDETERMINED` in `v0.2.1`); dynamics are validated via open-loop `drift` (`0.320 -> 1.078`) and within-model `r_disc` (`140.0x -> 14.6x`). See `examples/public_bench/README.md` in the repository to reproduce.*
+*Note: On `lewm_pusht_clean` ($E = 32, H = 8$), the observational $[z_t, z_{t+1}]$ Ridge IDM probe is underdetermined ($2d > N_{\text{train}}$, flagged `IDM_UNDERDETERMINED` in `v0.2.1`); dynamics are validated via open-loop $\operatorname{drift}$ ($0.320 \to 1.078$) and within-model $R_{\text{disc}}$ ($140.0\times \to 14.6\times$). See `examples/public_bench/README.md` in the repository to reproduce.*

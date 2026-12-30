@@ -1,6 +1,6 @@
 # Tier A: Rollout Dynamics & Streaming Surprise
 
-World-model trajectory auditing is implemented in `zaudit.rollout.audit_rollout`. It accepts dense arrays `[E, T, d]` (with optional boolean `valid_mask [E, T]`) or ragged `Sequence[ArrayLike]` of per-episode `[T_e, d]` arrays, zero-padded internally so padded entries never contaminate BLAS operations or denominators.
+World-model trajectory auditing is implemented in `zaudit.rollout.audit_rollout`. It accepts dense arrays of shape $[E, T, d]$ (with optional boolean `valid_mask` of shape $[E, T]$) or ragged `Sequence[ArrayLike]` of per-episode $[T_e, d]$ arrays, zero-padded internally so padded entries never contaminate BLAS operations or denominators.
 
 ## 1. Persistence-Normalized Multi-Horizon Drift
 
@@ -14,7 +14,7 @@ where $E_h$ is the set of episodes valid at both $t = 0$ and $t = h$ (`valid_epi
 
 ### Decoupled `surprise_mask` vs. `valid_mask`
 
-Masking warmup steps via `valid_mask[:, :k] = False` invalidates the $t = 0$ rollout anchor in {eq}`eq-drift` (yielding `NaN` with zero `RuntimeWarning`s and an explicit caveat). To exclude warmup steps strictly from surprise calibration while keeping `drift(h)` intact, pass `surprise_mask` (dense `[E, T_s]` or ragged sequence) instead.
+Masking warmup steps via `valid_mask[:, :k] = False` invalidates the $t = 0$ rollout anchor in {eq}`eq-drift` (yielding `NaN` with zero `RuntimeWarning`s and an explicit caveat). To exclude warmup steps strictly from surprise calibration while keeping $\operatorname{drift}(h)$ intact, pass `surprise_mask` (dense $[E, T_s]$ or ragged sequence) instead.
 
 ## 2. Paired Baseline Comparison (`Z_pred_base`)
 
@@ -55,9 +55,9 @@ If `Z_pred_action_swap` is provided, $R_{\text{act}}$ and `r_act_exceedance` are
 
 ## 4. Streaming Surprise Calibration & Multi-Regime Switches
 
-Surprise scores come from `surprise_scores`, else 1-step Euclidean error `||Z[:, 1:] - Z_pred_1step||_2`, else a strict **$h = 1$-only** fallback from `Z_pred[:, 0:1]` (never pooling growing horizons $h = 2 \dots H$ into nominal calibration).
+Surprise scores come from `surprise_scores`, else 1-step Euclidean error $\|Z_{:, 1:} - Z_{\text{pred,1step}}\|_2$, else a strict **$h = 1$-only** fallback from `Z_pred[:, 0:1]` (never pooling growing horizons $h = 2, \dots, H$ into nominal calibration).
 
-Calibration statistics are fit strictly on valid nominal (`regime == 0`) calibration episodes (`calib_episodes` or first half of episodes), standardizing held-out steps as $s_t = (\text{score}_t - c) / (s + \varepsilon)$:
+Calibration statistics are fit strictly on valid nominal ($r = 0$) calibration episodes (`calib_episodes` or first half of episodes), standardizing held-out steps as $s_t = (\text{score}_t - c) / (s + \varepsilon)$:
 
 | `surprise_scale` | Center $c$ | Scale $s$ | Best For & Fallback Chain |
 | --- | --- | --- | --- |
@@ -71,4 +71,4 @@ $$ (eq-quantile-sigma)
 
 - **Breakdown-point guidance for `quantile_ref`:** The default `quantile_ref = 0.95` is Gaussian-consistent and immune to up to 5% upper-tail spikes. On streams with $> 3\text{--}4\%$ extreme spike contamination, set `quantile_ref = 0.90` for a 10% upper-tail breakdown point.
 - **Zero-inflation check:** `zero_fraction_nom` $= \operatorname{mean}(|\text{cal\_nom}| \le \varepsilon)$ uses exact absolute magnitude so signed $N(0, 1)$ streams never trigger false `ZERO_INFLATED_SURPRISE_BASELINE` warnings.
-- **Multi-regime transitions:** `regime_labels` accepts integer regime IDs (`0` = nominal, `1, 2, ...` = shifted phases). `zaudit` computes `nominal_fpr_wake` ($\ge \tau_{\text{wake}}$, flagging `SURPRISE_FPR_DRIFT` above `0.15`), exact Mann–Whitney `switch_auroc` (`r == 0` vs `r != 0`), 0-indexed `mean_detection_delay` (minimum `persistence - 1`, supporting $t = 0$ onsets), per-transition-pair `detection_rate_by_transition` (e.g., `"0->1"`, `"1->2"`), and return-to-nominal `recovery_rate` for $k \to 0$ transitions.
+- **Multi-regime transitions:** `regime_labels` accepts integer regime IDs ($0$ = nominal, $1, 2, \dots$ = shifted phases). `zaudit` computes `nominal_fpr_wake` ($\ge \tau_{\text{wake}}$, flagging `SURPRISE_FPR_DRIFT` above $0.15$), exact Mann–Whitney `switch_auroc` ($r = 0$ vs. $r \ne 0$), 0-indexed `mean_detection_delay` (minimum `persistence - 1`, supporting $t = 0$ onsets), per-transition-pair `detection_rate_by_transition` (e.g., `"0->1"`, `"1->2"`), and return-to-nominal `recovery_rate` for $k \to 0$ transitions.

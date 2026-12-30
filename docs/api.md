@@ -47,5 +47,5 @@ zaudit audit path/to/dump.npz \
 ### `.npz` Auto-Detection Conventions
 
 1. **Tier B Counterfactual (`audit_branches`):** Activated if any of `Z_pred_branches`, `Z_real_branches`, `C_lat`, or `dZ_clean` is present (also forwards optional `Z_goal`, `C_real`, `dZ_noisy`).
-2. **Tier A Rollout (`audit_rollout`):** Activated if 3D `Z` (`[E, T, d]`) is present (forwards optional `Z_pred`, `H`, `A`, `Z_pred_1step`, `Z_pred_action_swap`, `Z_pred_base`, `surprise_scores`, `regime_labels`, `calib_episodes`, `valid_mask`).
+2. **Tier A Rollout (`audit_rollout`):** Activated if 3D `Z` ($[E, T, d]$) is present (forwards optional `Z_pred`, `H`, `A`, `Z_pred_1step`, `Z_pred_action_swap`, `Z_pred_base`, `surprise_scores`, `regime_labels`, `calib_episodes`, `valid_mask`).
 3. **Tier A Static Geometry (`audit_embeddings`):** Activated if 2D `H` (with optional 2D `Z`) or 2D `Z` is present.

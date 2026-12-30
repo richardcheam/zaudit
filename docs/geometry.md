@@ -64,14 +64,14 @@ $$ (eq-renyi)
 
 On up to `max_knn_samples = 4096` deterministically subsampled nonzero rows L2-normalized to the unit sphere, `zaudit` computes chunked exact cosine distances $d_{\cos}(u, v) = \operatorname{clip}(1 - \hat{u}^\top \hat{v}, 0, 2)$. Inside `audit_rollout` (when $E \ge 2$), same-episode pairs are masked to $+\infty$ so smooth temporal trajectories cannot create artificial nearest-neighbor collisions.
 
-- **Cosine TwoNN (`two_nn_id`):** Using 1st and 2nd nearest-neighbor distances $(r_1, r_2)$ with $\mu_i = r_{2,i} / r_{1,i}$, drop the top 10% extreme ratios and fit origin-anchored OLS of $-\log(1 - F_{\text{emp}}(\mu))$ on $\log \mu$. Compare `two_nn_to_erank = two_nn_id / erank`.
+- **Cosine TwoNN (`two_nn_id`):** Using 1st and 2nd nearest-neighbor distances $(r_1, r_2)$ with $\mu_i = r_{2,i} / r_{1,i}$, drop the top 10% extreme ratios and fit origin-anchored OLS of $-\log(1 - F_{\text{emp}}(\mu))$ on $\log \mu$. Compare `two_nn_to_erank` $= \text{TwoNN} / \text{erank}$.
 - **Nearest-to-Median Distance Ratio (`r1_to_median_dist`):**
 
 $$
 \text{r1\_to\_median\_dist} = \frac{\operatorname{median}(r_1)}{\operatorname{median}(d_{\cos,\text{pair}}) + \varepsilon}
 $$ (eq-r1-med)
 
-Because TwoNN is locally scale-invariant, tight isotropic $d$-dimensional blobs around discrete simplex vertices can preserve high `two_nn_id` while collapsing {eq}`eq-r1-med` toward $0$. `CLUSTER_COLLAPSE` fires `[ERROR]` for `< 0.02` and `[WARNING]` for `[0.02, 0.05)` (calibrated for 0% false positives across isotropic Gaussians $d \in \{8, 16, 64, 192\}$). Continuous low-DoF physical manifolds (`f_U > 0.80`, `dead_feature_fraction == 0`, `r1_to_median_dist >= 0.04`) downgrade `NONLINEAR_MODE_COLLAPSE` to `[INFO]`.
+Because TwoNN is locally scale-invariant, tight isotropic $d$-dimensional blobs around discrete simplex vertices can preserve high `two_nn_id` while collapsing {eq}`eq-r1-med` toward $0$. `CLUSTER_COLLAPSE` fires `[ERROR]` for $< 0.02$ and `[WARNING]` for $[0.02, 0.05)$ (calibrated for 0% false positives across isotropic Gaussians $d \in \{8, 16, 64, 192\}$). Continuous low-DoF physical manifolds ($f_U > 0.80$, `dead_feature_fraction == 0`, `r1_to_median_dist >= 0.04`) downgrade `NONLINEAR_MODE_COLLAPSE` to `[INFO]`.
 
 - **Hubness Skewness (`hubness_skew`):** Sample skewness of reverse $k$-NN counts $N_k(i)$ in cosine space; warns (`HIGH_HUBNESS`) above `2.0`.
 
@@ -84,4 +84,4 @@ $$
 \text{KL}_{\text{diag}} = \frac{\sum_j (\mu_j^2 + \Sigma_{jj} - \log(\Sigma_{jj} + \varepsilon_{\text{kl}}) - 1)}{2 d'}
 $$ (eq-kl)
 
-and `kl_gap = kl_full - kl_diag`. **Auto-gate:** `gaussianity_informational_only` is set to `True` (suppressing `CORRELATED_COLLAPSE`) whenever `is_unit_norm`, `is_constant_norm`, `is_nonnegative`, `active_fraction < 0.85`, `sliced`, or $N < 5 d_U$.
+and `kl_gap` $= \text{KL}_{\text{full}} - \text{KL}_{\text{diag}}$. **Auto-gate:** `gaussianity_informational_only` is set to `True` (suppressing `CORRELATED_COLLAPSE`) whenever `is_unit_norm`, `is_constant_norm`, `is_nonnegative`, `active_fraction < 0.85`, `sliced`, or $N < 5 d_U$.
